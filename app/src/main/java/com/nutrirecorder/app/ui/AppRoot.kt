@@ -1,0 +1,182 @@
+package com.nutrirecorder.app.ui
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.DateRange
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.nutrirecorder.app.data.MealSlot
+import java.time.LocalDate
+import java.time.LocalTime
+
+private enum class Tab(val label: String, val icon: ImageVector) {
+    TODAY("Today", Icons.Filled.Home),
+    FOODS("Foods", Icons.Filled.Search),
+    TRENDS("Trends", Icons.Filled.DateRange),
+    PROFILE("Profile", Icons.Filled.Person),
+    SETTINGS("Settings", Icons.Filled.Settings),
+}
+
+/** Full-screen flows shown over the tabs. Saveable, so a camera round-trip survives process death. */
+sealed class Overlay {
+    data class AddFood(val day: LocalDate, val slot: MealSlot, val mode: AddMode) : Overlay()
+    data class Photo(val day: LocalDate, val slot: MealSlot) : Overlay()
+    data class FoodEditor(val foodId: Long?, val barcode: String?) : Overlay()
+    data class MealEditor(val mealId: Long?) : Overlay()
+
+    fun encode(): String = when (this) {
+        is AddFood -> "add|$day|${slot.name}|${mode.name}"
+        is Photo -> "photo|$day|${slot.name}"
+        is FoodEditor -> "food|${foodId ?: ""}|${barcode ?: ""}"
+        is MealEditor -> "meal|${mealId ?: ""}"
+    }
+
+    companion object {
+        fun decode(s: String?): Overlay? = runCatching {
+            val p = s?.split('|') ?: return null
+            when (p[0]) {
+                "add" -> AddFood(LocalDate.parse(p[1]), MealSlot.valueOf(p[2]), AddMode.valueOf(p[3]))
+                "photo" -> Photo(LocalDate.parse(p[1]), MealSlot.valueOf(p[2]))
+                "food" -> FoodEditor(p[1].toLongOrNull(), p[2].ifBlank { null })
+                "meal" -> MealEditor(p[1].toLongOrNull())
+                else -> null
+            }
+        }.getOrNull()
+
+        val Saver = Saver<Overlay?, String>(save = { it?.encode() ?: "" }, restore = { decode(it) })
+    }
+}
+
+@Composable
+fun AppRoot(
+    diaryVm: DiaryViewModel = viewModel(),
+    foodsVm: FoodsViewModel = viewModel(),
+    photoVm: PhotoViewModel = viewModel(),
+    profileVm: ProfileViewModel = viewModel(),
+    settingsVm: SettingsViewModel = viewModel(),
+) {
+    var tab by rememberSaveable { mutableIntStateOf(Tab.TODAY.ordinal) }
+    var overlay by rememberSaveable(stateSaver = Overlay.Saver) { mutableStateOf<Overlay?>(null) }
+    // Kept here so returning from an editor shows the same Foods section.
+    var foodsSection by rememberSaveable { mutableIntStateOf(0) }
+    val day by diaryVm.day.collectAsStateWithLifecycle()
+    val snackbar = remember { SnackbarHostState() }
+    LaunchedEffect(Unit) { diaryVm.messages.collect { snackbar.showSnackbar(it) } }
+
+    when (val o = overlay) {
+        is Overlay.AddFood -> {
+            BackHandler { overlay = null }
+            AddFoodScreen(foodsVm, o.day, o.slot, o.mode, onClose = { overlay = null }, onCreateFood = { overlay = Overlay.FoodEditor(null, it) })
+            return
+        }
+        is Overlay.Photo -> {
+            PhotoScreen(photoVm, o.day, o.slot, onClose = { overlay = null }, onOpenAiSettings = { overlay = null; tab = Tab.SETTINGS.ordinal })
+            return
+        }
+        is Overlay.FoodEditor -> {
+            BackHandler { overlay = null }
+            FoodEditorScreen(foodsVm, o.foodId, o.barcode, onClose = { overlay = null })
+            return
+        }
+        is Overlay.MealEditor -> {
+            BackHandler { overlay = null }
+            MealEditorScreen(foodsVm, o.mealId, onClose = { overlay = null })
+            return
+        }
+        null -> Unit
+    }
+
+    fun openAdd(slot: MealSlot, mode: AddMode) {
+        overlay = if (mode == AddMode.PHOTO) {
+            photoVm.refreshProvider()
+            Overlay.Photo(day, slot)
+        } else Overlay.AddFood(day, slot, mode)
+    }
+
+    var addSheet by remember { mutableStateOf(false) }
+    var quickSlot by remember { mutableStateOf<MealSlot?>(null) }
+    Scaffold(
+        snackbarHost = { SnackbarHost(snackbar) },
+        floatingActionButton = {
+            if (tab == Tab.TODAY.ordinal) {
+                FloatingActionButton(onClick = { addSheet = true }, modifier = Modifier.testTag("fab_add")) { Icon(Icons.Filled.Add, "Add food") }
+            }
+        },
+        bottomBar = {
+            NavigationBar {
+                Tab.entries.forEach { t ->
+                    NavigationBarItem(
+                        selected = tab == t.ordinal,
+                        onClick = {
+                            tab = t.ordinal
+                            if (t == Tab.PROFILE) profileVm.refreshSources()
+                            if (t == Tab.SETTINGS) settingsVm.refreshHc()
+                        },
+                        icon = { Icon(t.icon, null) },
+                        label = { Text(t.label) },
+                        modifier = Modifier.testTag("tab_${t.name}"),
+                    )
+                }
+            }
+        },
+    ) { padding ->
+        Box(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).imePadding()) {
+            when (Tab.entries[tab]) {
+                Tab.TODAY -> TodayScreen(diaryVm, onAdd = ::openAdd)
+                Tab.FOODS -> FoodsTab(
+                    foodsVm,
+                    tab = foodsSection,
+                    onTab = { foodsSection = it },
+                    onEditFood = { overlay = Overlay.FoodEditor(it, null) },
+                    onEditMeal = { overlay = Overlay.MealEditor(it) },
+                    onCreateFoodForBarcode = { overlay = Overlay.FoodEditor(null, it) },
+                )
+                Tab.TRENDS -> TrendsScreen(diaryVm)
+                Tab.PROFILE -> ProfileScreen(profileVm)
+                Tab.SETTINGS -> SettingsScreen(settingsVm)
+            }
+        }
+    }
+    if (addSheet) {
+        val slot = if (day == LocalDate.now()) MealSlot.forTime(LocalTime.now()) else MealSlot.SNACK
+        AddSheet(onDismiss = { addSheet = false }) { mode ->
+            addSheet = false
+            if (mode == AddMode.QUICK) {
+                quickSlot = slot
+            } else openAdd(slot, mode)
+        }
+    }
+    quickSlot?.let { s ->
+        QuickAddDialog(s, onDismiss = { quickSlot = null }) { name, n, chosen -> diaryVm.quickAdd(name, n, chosen); quickSlot = null }
+    }
+}

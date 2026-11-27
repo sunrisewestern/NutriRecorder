@@ -1,0 +1,91 @@
+package com.nutrirecorder.app
+
+import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTextInput
+import androidx.test.core.app.ActivityScenario
+import androidx.test.core.app.ApplicationProvider
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.nutrirecorder.app.data.NutriDatabase
+import org.junit.After
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/**
+ * End-to-end flows through MainActivity. The app is switched to an in-memory database before
+ * the activity starts, so the tests neither need nor touch any real diary data.
+ */
+@OptIn(ExperimentalTestApi::class)
+@RunWith(AndroidJUnit4::class)
+class AppFlowTest {
+    @get:Rule val rule = createEmptyComposeRule()
+    private lateinit var db: NutriDatabase
+    private lateinit var scenario: ActivityScenario<MainActivity>
+
+    @Before fun setUp() {
+        val app = ApplicationProvider.getApplicationContext<NutriApp>()
+        db = NutriDatabase.inMemory(app)
+        app.useDatabaseForTests(db)
+        scenario = ActivityScenario.launch(MainActivity::class.java)
+    }
+
+    @After fun tearDown() {
+        scenario.close()
+        db.close()
+    }
+
+    @Test fun quickAddAppearsOnToday() {
+        rule.onNodeWithTag("fab_add").performClick()
+        rule.onNodeWithTag("add_mode_QUICK").performClick()
+        rule.onNodeWithTag("quick_name").performTextInput("Protein shake")
+        rule.onNodeWithTag("quick_kcal").performTextInput("250")
+        rule.onNodeWithTag("quick_protein").performTextInput("40")
+        rule.onNodeWithTag("quick_confirm").performClick()
+        rule.waitUntilAtLeastOneExists(hasText("Protein shake"), 5_000)
+        rule.onNodeWithTag("kcal_eaten").assertTextEquals("250")
+    }
+
+    @Test fun offlineUsdaResultsShowWhileTypingAndCanBeLogged() {
+        rule.onNodeWithTag("tab_FOODS").performClick()
+        rule.onNodeWithText("Search").performClick()
+        rule.onNodeWithTag("search_field").performTextInput("bananas raw")
+        rule.waitUntilAtLeastOneExists(hasText("USDA (offline)"), 15_000)
+        rule.waitUntilAtLeastOneExists(hasTestTag("hit_USDA_173944"), 5_000)
+        rule.onNodeWithTag("hit_USDA_173944").performClick()
+        rule.onNodeWithTag("portion_confirm").performClick()
+        rule.onNodeWithTag("tab_TODAY").performClick()
+        rule.waitUntilAtLeastOneExists(hasText("Bananas, raw"), 5_000)
+    }
+
+    @Test fun createMealInFoodsTabAndLogIt() {
+        rule.onNodeWithTag("tab_FOODS").performClick()
+        rule.onNodeWithText("My meals").performClick()
+        rule.onNodeWithTag("new_meal").performClick()
+        rule.onNodeWithTag("meal_name").performTextInput("Breakfast bowl")
+        rule.onNodeWithTag("meal_editor_list").performScrollToNode(hasTestTag("add_manual_item"))
+        rule.onNodeWithTag("add_manual_item").performClick()
+        rule.onNodeWithTag("item_name").performTextInput("Greek yogurt")
+        rule.onNodeWithTag("item_kcal").performTextInput("180")
+        rule.onNodeWithTag("item_save").performClick()
+        rule.onNodeWithTag("meal_editor_list").performScrollToNode(hasTestTag("meal_save"))
+        rule.onNodeWithTag("meal_save").performClick()
+
+        // Back in the list: log it for today.
+        rule.waitUntilAtLeastOneExists(hasText("Breakfast bowl"), 5_000)
+        rule.onNodeWithText("Log").performClick()
+        rule.onNodeWithTag("meal_log_confirm").performClick()
+
+        rule.onNodeWithTag("tab_TODAY").performClick()
+        rule.waitUntilAtLeastOneExists(hasText("Breakfast bowl"), 5_000)
+        rule.onNodeWithTag("kcal_eaten").assertTextEquals("180")
+    }
+}

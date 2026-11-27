@@ -1,0 +1,221 @@
+package com.nutrirecorder.app.ui
+
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.nutrirecorder.app.NutriApp
+import com.nutrirecorder.app.ai.AiProviderEntity
+import com.nutrirecorder.app.ai.AiTask
+import com.nutrirecorder.app.ai.ChatTurn
+import com.nutrirecorder.app.ai.CodexAuth
+import com.nutrirecorder.app.ai.KeyCipher
+import com.nutrirecorder.app.ai.LlmClients
+import com.nutrirecorder.app.ai.LlmConfig
+import com.nutrirecorder.app.ai.Protocol
+import com.nutrirecorder.app.ai.TaskModel
+import com.nutrirecorder.app.ai.TaskModels
+import com.nutrirecorder.app.ai.ThinkingLevel
+import com.nutrirecorder.app.health.HealthConnectManager
+import com.nutrirecorder.app.ui.theme.ThemeConfig
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
+
+/** Editable copy of a provider. [apiKey] blank = keep the stored key. */
+data class ProviderForm(
+    val id: Long = 0,
+    val name: String = "",
+    val protocol: Protocol = Protocol.OPENAI,
+    val baseUrl: String = "",
+    val apiKey: String = "",
+    val model: String = "",
+    val maxTokens: String = "16000",
+    val thinking: ThinkingLevel = ThinkingLevel.DEFAULT,
+    val extraSystem: String = "",
+    val storedKey: String = "",
+) {
+    companion object {
+        fun from(p: AiProviderEntity) = ProviderForm(p.id, p.name, p.protocol, p.baseUrl, "", p.model, p.maxTokens.toString(), p.thinkingLevel, p.extraSystem, p.encryptedKey)
+    }
+}
+
+sealed class CodexLoginState {
+    data object Idle : CodexLoginState()
+    data object Requesting : CodexLoginState()
+    data class WaitingForUser(val code: String, val url: String) : CodexLoginState()
+    data class SignedIn(val email: String?, val plan: String?) : CodexLoginState()
+    data class Failed(val message: String) : CodexLoginState()
+}
+
+data class HcUi(
+    val available: Boolean = false,
+    val needsUpdate: Boolean = false,
+    val canWrite: Boolean = false,
+    val readGranted: Int = 0,
+    val readTotal: Int = HealthConnectManager.READ_PERMISSIONS.size,
+    val autoSync: Boolean = false,
+    val lastSync: String = "",
+)
+
+class SettingsViewModel(app: Application) : AndroidViewModel(app) {
+    private val nutri = app as NutriApp
+    private val prefs = nutri.prefs
+    private val http get() = LlmClients.http
+
+    val providers: StateFlow<List<AiProviderEntity>> = nutri.database.providerDao().observe()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    private val _tasks = MutableStateFlow(TaskModels.load(app))
+    val tasks: StateFlow<TaskModels> = _tasks.asStateFlow()
+
+    private val _theme = MutableStateFlow(ThemeConfig.load(app))
+    val theme: StateFlow<ThemeConfig> = _theme.asStateFlow()
+
+    private val _hc = MutableStateFlow(HcUi())
+    val hc: StateFlow<HcUi> = _hc.asStateFlow()
+    val unsynced: StateFlow<Int> = nutri.repository.observeUnsynced().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)
+
+    private val _usdaKey = MutableStateFlow(prefs.usdaApiKey)
+    val usdaKey: StateFlow<String> = _usdaKey.asStateFlow()
+
+    private val _status = MutableStateFlow<String?>(null)
+    /** Result of the last test / model fetch, shown in the provider editor. */
+    val status: StateFlow<String?> = _status.asStateFlow()
+    private val _models = MutableStateFlow<List<String>>(emptyList())
+    val models: StateFlow<List<String>> = _models.asStateFlow()
+
+    private val _codex = MutableStateFlow<CodexLoginState>(CodexLoginState.Idle)
+    val codex: StateFlow<CodexLoginState> = _codex.asStateFlow()
+    private var codexCredentials: String? = null
+    private var codexJob: Job? = null
+
+    init {
+        refreshHc()
+        viewModelScope.launch { nutri.syncState.collect { refreshHc() } }
+    }
+
+    // ---- Theme ----
+    fun setTheme(t: ThemeConfig) { _theme.value = t; ThemeConfig.save(getApplication(), t) }
+
+    // ---- Tasks ----
+    fun setTask(task: AiTask, t: TaskModel) {
+        val next = _tasks.value.with(task, t)
+        _tasks.value = next
+        TaskModels.save(getApplication(), next)
+    }
+
+    // ---- Providers ----
+    fun resetEditor() { _status.value = null; _models.value = emptyList(); codexJob?.cancel(); _codex.value = CodexLoginState.Idle; codexCredentials = null }
+
+    private fun keyFor(form: ProviderForm): String = when {
+        form.protocol == Protocol.CHATGPT -> codexCredentials ?: form.storedKey.takeIf { it.isNotEmpty() }?.let { runCatching { KeyCipher.decrypt(it) }.getOrDefault("") }.orEmpty()
+        form.apiKey.isNotBlank() -> form.apiKey.trim()
+        form.storedKey.isNotEmpty() -> runCatching { KeyCipher.decrypt(form.storedKey) }.getOrDefault("")
+        else -> ""
+    }
+
+    private fun configFor(form: ProviderForm) = LlmConfig(
+        protocol = form.protocol,
+        baseUrl = form.baseUrl.trim(),
+        apiKey = keyFor(form),
+        model = form.model.trim(),
+        maxTokens = form.maxTokens.toIntOrNull() ?: 16000,
+        thinkingLevel = form.thinking,
+        onCredentialsRefreshed = { fresh -> codexCredentials = fresh },
+    )
+
+    fun saveProvider(form: ProviderForm, onDone: () -> Unit) = viewModelScope.launch {
+        val newKey = when {
+            form.protocol == Protocol.CHATGPT -> codexCredentials?.let { KeyCipher.encrypt(it) } ?: form.storedKey
+            form.apiKey.isNotBlank() -> KeyCipher.encrypt(form.apiKey.trim())
+            else -> form.storedKey
+        }
+        nutri.database.providerDao().upsert(
+            AiProviderEntity(
+                id = form.id,
+                name = form.name.trim().ifBlank { form.protocol.label },
+                protocol = form.protocol,
+                baseUrl = form.baseUrl.trim(),
+                encryptedKey = newKey,
+                model = form.model.trim(),
+                maxTokens = form.maxTokens.toIntOrNull()?.coerceIn(256, 200_000) ?: 16000,
+                extraSystem = form.extraSystem,
+                thinkingLevel = form.thinking,
+            ),
+        )
+        resetEditor()
+        onDone()
+    }
+
+    fun deleteProvider(p: AiProviderEntity) = viewModelScope.launch { nutri.database.providerDao().delete(p) }
+
+    fun fetchModels(form: ProviderForm) = viewModelScope.launch {
+        _status.value = "Fetching models…"
+        runCatching { withTimeout(30_000) { LlmClients.forProtocol(form.protocol).listModels(configFor(form)) } }
+            .onSuccess { _models.value = it.sorted(); _status.value = if (it.isEmpty()) "No models listed; type the model ID." else "${it.size} models" }
+            .onFailure { _status.value = "Couldn't list models: ${it.message}" }
+    }
+
+    fun test(form: ProviderForm) = viewModelScope.launch {
+        _status.value = "Testing…"
+        runCatching {
+            withTimeout(120_000) {
+                val out = StringBuilder()
+                LlmClients.forProtocol(form.protocol).chat(configFor(form), "", listOf(ChatTurn(ChatTurn.USER, "Reply with the single word OK."))).collect { out.append(it) }
+                out.toString().trim()
+            }
+        }.onSuccess { _status.value = "Works: \"${it.take(60)}\"" }
+            .onFailure { _status.value = "Failed: ${it.message}" }
+    }
+
+    fun startCodexLogin() {
+        codexJob?.cancel()
+        codexJob = viewModelScope.launch {
+            try {
+                _codex.value = CodexLoginState.Requesting
+                val code = CodexAuth.requestDeviceCode(http)
+                _codex.value = CodexLoginState.WaitingForUser(code.userCode, CodexAuth.VERIFICATION_URL)
+                val tokens = CodexAuth.awaitTokens(http, code)
+                codexCredentials = tokens.toJson()
+                _codex.value = CodexLoginState.SignedIn(tokens.email, tokens.plan)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                _codex.value = CodexLoginState.Idle
+                throw e
+            } catch (e: Exception) {
+                _codex.value = CodexLoginState.Failed(e.message ?: e.javaClass.simpleName)
+            }
+        }
+    }
+
+    fun cancelCodexLogin() { codexJob?.cancel(); _codex.value = CodexLoginState.Idle }
+
+    // ---- Health Connect ----
+    fun refreshHc() = viewModelScope.launch {
+        val hc = nutri.healthConnect
+        val granted = hc.grantedPermissions()
+        _hc.value = HcUi(
+            available = hc.isAvailable,
+            needsUpdate = hc.needsUpdate,
+            canWrite = HealthConnectManager.WRITE_NUTRITION in granted,
+            readGranted = HealthConnectManager.READ_PERMISSIONS.count { it in granted },
+            autoSync = prefs.hcAutoSync,
+            lastSync = prefs.lastHcSync,
+        )
+    }
+
+    fun setAutoSync(on: Boolean) {
+        prefs.hcAutoSync = on
+        if (on) nutri.syncHealthConnect()
+        refreshHc()
+    }
+
+    fun syncNow() = nutri.syncHealthConnect()
+
+    // ---- Food databases ----
+    fun setUsdaKey(k: String) { prefs.usdaApiKey = k; _usdaKey.value = k }
+}

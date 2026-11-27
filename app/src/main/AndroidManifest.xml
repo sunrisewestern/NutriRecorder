@@ -1,0 +1,93 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+
+    <!-- Health Connect: write the food diary; read training, activity and body data for targets. -->
+    <uses-permission android:name="android.permission.health.WRITE_NUTRITION" />
+    <uses-permission android:name="android.permission.health.READ_EXERCISE" />
+    <uses-permission android:name="android.permission.health.READ_ACTIVE_CALORIES_BURNED" />
+    <uses-permission android:name="android.permission.health.READ_DISTANCE" />
+    <uses-permission android:name="android.permission.health.READ_STEPS" />
+    <uses-permission android:name="android.permission.health.READ_WEIGHT" />
+    <uses-permission android:name="android.permission.health.READ_HEIGHT" />
+    <uses-permission android:name="android.permission.health.READ_BODY_FAT" />
+    <!-- Without this Health Connect only returns the 30 days before access was first granted. -->
+    <uses-permission android:name="android.permission.health.READ_HEALTH_DATA_HISTORY" />
+
+    <!-- The user's own training apps (runtime permissions defined by those apps). -->
+    <uses-permission android:name="com.lifttracker.app.permission.READ_EXPORT" />
+    <uses-permission android:name="com.lifttracker.app.dev.permission.READ_EXPORT" />
+    <uses-permission android:name="com.healthanalyzer.app.permission.READ_EXPORT" />
+    <uses-permission android:name="com.healthanalyzer.app.dev.permission.READ_EXPORT" />
+
+    <!-- Other apps request this to read the nutrition export (same scheme as LiftTracker). -->
+    <permission
+        android:name="${applicationId}.permission.READ_EXPORT"
+        android:label="@string/export_permission_label"
+        android:description="@string/export_permission_description"
+        android:protectionLevel="dangerous" />
+
+    <queries>
+        <package android:name="com.google.android.apps.healthdata" />
+        <package android:name="com.sec.android.app.shealth" />
+        <package android:name="com.lifttracker.app" />
+        <package android:name="com.lifttracker.app.dev" />
+        <package android:name="com.healthanalyzer.app" />
+        <package android:name="com.healthanalyzer.app.dev" />
+    </queries>
+
+    <application
+        android:name=".NutriApp"
+        android:allowBackup="false"
+        android:label="@string/app_name"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:supportsRtl="true"
+        android:networkSecurityConfig="@xml/network_security_config"
+        android:theme="@android:style/Theme.Material.NoActionBar">
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <!-- Health Connect permission rationale (Android 13 and below) -->
+            <intent-filter>
+                <action android:name="androidx.health.ACTION_SHOW_PERMISSIONS_RATIONALE" />
+            </intent-filter>
+        </activity>
+
+        <!-- Health Connect permission rationale (Android 14+) -->
+        <activity-alias
+            android:name=".ViewPermissionUsageActivity"
+            android:exported="true"
+            android:targetActivity=".MainActivity"
+            android:permission="android.permission.START_VIEW_PERMISSION_USAGE">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW_PERMISSION_USAGE" />
+                <category android:name="android.intent.category.HEALTH_PERMISSIONS" />
+            </intent-filter>
+        </activity-alias>
+
+        <!-- Food photos taken with the camera app are written here. -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.files"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
+
+        <!-- Nutrition export API for the user's other apps -->
+        <provider
+            android:name=".export.NutritionExportProvider"
+            android:authorities="${applicationId}.export"
+            android:exported="true"
+            android:permission="${applicationId}.permission.READ_EXPORT" />
+    </application>
+</manifest>

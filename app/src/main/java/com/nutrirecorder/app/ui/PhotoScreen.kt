@@ -1,0 +1,297 @@
+package com.nutrirecorder.app.ui
+
+import android.graphics.BitmapFactory
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.core.content.FileProvider
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.nutrirecorder.app.ai.EstimatedItem
+import com.nutrirecorder.app.ai.NutritionAi
+import com.nutrirecorder.app.data.MealSlot
+import com.nutrirecorder.app.data.Nutrients
+import com.nutrirecorder.app.data.fmt
+import com.nutrirecorder.app.data.fmtKcal
+import java.time.LocalDate
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun PhotoScreen(vm: PhotoViewModel, day: LocalDate, slot: MealSlot, onClose: () -> Unit, onOpenAiSettings: () -> Unit) {
+    val context = LocalContext.current
+    val photo by vm.photo.collectAsStateWithLifecycle()
+    val ui by vm.ui.collectAsStateWithLifecycle()
+    val items by vm.items.collectAsStateWithLifecycle()
+    val provider by vm.provider.collectAsStateWithLifecycle()
+    var hint by rememberSaveable { mutableStateOf("") }
+    var chosenSlot by rememberSaveable { mutableStateOf(slot) }
+    var saveMeal by remember { mutableStateOf(false) }
+
+    val takePicture = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok -> vm.onCaptured(ok) }
+    val pickPhoto = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri -> vm.onPicked(uri) }
+
+    fun close() { vm.discard(); onClose() }
+    BackHandler { close() }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("Photo estimate · ${dayTitle(day, LocalDate.now())}") },
+                navigationIcon = { IconButton(onClick = ::close, modifier = Modifier.testTag("close_photo")) { Icon(Icons.Filled.ArrowBack, "Back") } },
+            )
+        },
+    ) { pad ->
+        LazyColumn(Modifier.padding(pad).fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            item {
+                if (provider == null) {
+                    SectionCard("AI provider needed", subtitle = "Photo estimates use your own AI provider (Claude, GPT, Gemini, …) with a model that accepts images.") {
+                        Button(onClick = onOpenAiSettings) { Text("Set up AI") }
+                    }
+                } else {
+                    Text("Using $provider", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.testTag("photo_provider"))
+                }
+            }
+            item {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = {
+                        val file = vm.pendingCaptureFile()
+                        val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", file)
+                        takePicture.launch(uri)
+                    }, modifier = Modifier.weight(1f).testTag("take_photo")) { Text(if (photo == null) "Take photo" else "Retake") }
+                    OutlinedButton(
+                        onClick = { pickPhoto.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                        modifier = Modifier.weight(1f).testTag("pick_photo"),
+                    ) { Text("From gallery") }
+                }
+            }
+            photo?.let { path ->
+                item { PhotoPreview(path) }
+                item {
+                    OutlinedTextField(
+                        hint, { hint = it },
+                        label = { Text("Notes for the AI (optional)") },
+                        placeholder = { Text("e.g. large bowl, cooked in olive oil, ate half") },
+                        modifier = Modifier.fillMaxWidth().testTag("photo_hint"),
+                    )
+                }
+                if (ui !is PhotoUi.Analyzing) {
+                    item {
+                        Button(onClick = { vm.analyze(hint) }, enabled = provider != null, modifier = Modifier.fillMaxWidth().testTag("analyze")) {
+                            Text(if (items.isEmpty()) "Estimate nutrition" else "Estimate again")
+                        }
+                    }
+                }
+            }
+            when (val s = ui) {
+                is PhotoUi.Analyzing -> item {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        LinearProgressIndicator(Modifier.fillMaxWidth())
+                        Text(if (s.chars == 0) "Looking at your food…" else "Writing the estimate… (${s.chars} characters)", style = MaterialTheme.typography.bodySmall)
+                        TextButton(onClick = vm::cancel) { Text("Cancel") }
+                    }
+                }
+                is PhotoUi.Error -> item { Text(s.message, color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("photo_error")) }
+                is PhotoUi.Review -> item {
+                    PhotoReviewContent(
+                        items = items,
+                        notes = s.notes,
+                        provider = s.provider,
+                        slot = chosenSlot,
+                        onSlot = { chosenSlot = it },
+                        onItems = vm::setItems,
+                        onLog = { vm.log(day, chosenSlot, onClose) },
+                        onSaveMeal = { saveMeal = true },
+                    )
+                }
+                PhotoUi.Idle -> Unit
+            }
+        }
+    }
+    if (saveMeal) {
+        NameDialog("Save as a meal", items.firstOrNull()?.name.orEmpty(), "Save", onDismiss = { saveMeal = false }) { vm.saveAsMeal(it); saveMeal = false }
+    }
+}
+
+@Composable
+private fun PhotoPreview(path: String) {
+    val bmp = remember(path) {
+        runCatching { BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = 2 })?.asImageBitmap() }.getOrNull()
+    }
+    if (bmp != null) {
+        Image(
+            bmp, contentDescription = "Food photo", contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxWidth().heightIn(max = 260.dp).clip(RoundedCornerShape(16.dp)),
+        )
+    }
+}
+
+/** Editable list of what the AI found. Stateless so it can be tested with fake estimates. */
+@Composable
+fun PhotoReviewContent(
+    items: List<EstimatedItem>,
+    notes: String,
+    provider: String,
+    slot: MealSlot,
+    onSlot: (MealSlot) -> Unit,
+    onItems: (List<EstimatedItem>) -> Unit,
+    onLog: () -> Unit,
+    onSaveMeal: () -> Unit,
+) {
+    var editing by rememberSaveable { mutableStateOf<Int?>(null) }
+    val total = Nutrients.sum(items.map { it.nutrients })
+    SectionCard("Estimate", subtitle = provider) {
+        if (notes.isNotBlank()) Text(notes, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        items.forEachIndexed { i, it ->
+            Row(Modifier.fillMaxWidth().clickable { editing = i }.padding(vertical = 6.dp).testTag("estimate_item_$i"), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(it.name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        listOfNotNull(it.grams?.let { g -> "${fmt(g)} g" }, it.confidence.takeIf { c -> c.isNotBlank() }?.let { c -> "$c confidence" }).joinToString(" · "),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    MacroLine(it.nutrients)
+                }
+                Text("${fmtKcal(it.nutrients.kcal)} kcal")
+                IconButton(onClick = { onItems(items.filterIndexed { j, _ -> j != i }) }) { Icon(Icons.Filled.Clear, "Remove ${it.name}") }
+            }
+        }
+        TextButton(onClick = { editing = -1 }) { Icon(Icons.Filled.Add, null); Text("Add item") }
+        Text("Total ${fmtKcal(total.kcal)} kcal", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, modifier = Modifier.testTag("estimate_total"))
+        MacroLine(total)
+        NutritionAi.consistencyNote(total)?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary) }
+        SlotChipsWrapped(slot, onSlot)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = onLog, enabled = items.isNotEmpty(), modifier = Modifier.weight(1f).testTag("log_estimate")) { Text("Log ${items.size} item(s)") }
+            OutlinedButton(onClick = onSaveMeal, enabled = items.isNotEmpty()) { Text("Save as meal") }
+        }
+    }
+    editing?.let { idx ->
+        EstimatedItemDialog(
+            initial = items.getOrNull(idx),
+            onDismiss = { editing = null },
+            onSave = { item ->
+                onItems(if (idx in items.indices) items.mapIndexed { j, x -> if (j == idx) item else x } else items + item)
+                editing = null
+            },
+        )
+    }
+}
+
+/** Edit one estimated item. Changing the weight scales the nutrients with it. */
+@Composable
+private fun EstimatedItemDialog(initial: EstimatedItem?, onDismiss: () -> Unit, onSave: (EstimatedItem) -> Unit) {
+    var name by rememberSaveable { mutableStateOf(initial?.name.orEmpty()) }
+    var grams by rememberSaveable { mutableStateOf(initial?.grams.toField()) }
+    var kcal by rememberSaveable { mutableStateOf(initial?.nutrients?.kcal.toField()) }
+    var p by rememberSaveable { mutableStateOf(initial?.nutrients?.protein.toField()) }
+    var c by rememberSaveable { mutableStateOf(initial?.nutrients?.carbs.toField()) }
+    var f by rememberSaveable { mutableStateOf(initial?.nutrients?.fat.toField()) }
+    val baseGrams = initial?.grams
+    // Scaling always starts from a fixed anchor (weight + values), so typing a weight digit by
+    // digit doesn't compound. Editing a value by hand moves the anchor to what's on screen.
+    var anchorGrams by rememberSaveable { mutableStateOf(baseGrams ?: 0.0) }
+    var anchor by rememberSaveable { mutableStateOf(listOf(kcal, p, c, f)) }
+
+    fun onGrams(v: String) {
+        grams = v
+        val new = v.toAmount() ?: return
+        if (anchorGrams > 0 && new > 0) {
+            val k = new / anchorGrams
+            val scaled = anchor.map { it.toAmount()?.let { x -> (x * k).toField() } ?: it }
+            kcal = scaled[0]; p = scaled[1]; c = scaled[2]; f = scaled[3]
+        }
+    }
+
+    fun reanchor() {
+        anchor = listOf(kcal, p, c, f)
+        grams.toAmount()?.takeIf { it > 0 }?.let { anchorGrams = it }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (initial == null) "Add item" else "Edit item") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(name, { name = it }, label = { Text("Name") }, singleLine = true, modifier = Modifier.fillMaxWidth().testTag("est_name"))
+                NumberField("Weight", grams, ::onGrams, Modifier.fillMaxWidth(), "g", testTag = "est_grams")
+                if (baseGrams != null) Text("Changing the weight scales the values.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                NumberField("Calories", kcal, { kcal = it; reanchor() }, Modifier.fillMaxWidth(), "kcal", testTag = "est_kcal")
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    NumberField("Protein", p, { p = it; reanchor() }, Modifier.weight(1f), "g")
+                    NumberField("Carbs", c, { c = it; reanchor() }, Modifier.weight(1f), "g")
+                    NumberField("Fat", f, { f = it; reanchor() }, Modifier.weight(1f), "g")
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = name.isNotBlank(),
+                onClick = {
+                    val base = initial?.nutrients ?: Nutrients()
+                    val oldG = baseGrams
+                    val newG = grams.toAmount()
+                    val k = if (oldG != null && oldG > 0 && newG != null) newG / oldG else 1.0
+                    onSave(
+                        EstimatedItem(
+                            name = name.trim(),
+                            grams = newG,
+                            nutrients = base.scale(k).copy(kcal = kcal.toAmount() ?: 0.0, protein = p.toAmount() ?: 0.0, carbs = c.toAmount() ?: 0.0, fat = f.toAmount() ?: 0.0),
+                            confidence = initial?.confidence.orEmpty(),
+                        ),
+                    )
+                },
+                modifier = Modifier.testTag("est_save"),
+            ) { Text("Save") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}

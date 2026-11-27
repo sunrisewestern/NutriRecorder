@@ -1,0 +1,876 @@
+package com.nutrirecorder.app.ui
+
+import android.content.Context
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.snapshots.SnapshotStateList
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.google.android.gms.common.moduleinstall.ModuleInstall
+import com.google.android.gms.common.moduleinstall.ModuleInstallRequest
+import com.google.mlkit.vision.barcode.common.Barcode
+import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
+import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
+import com.nutrirecorder.app.data.FoodEntity
+import com.nutrirecorder.app.data.FoodSource
+import com.nutrirecorder.app.data.MealEntity
+import com.nutrirecorder.app.data.MealItemEntity
+import com.nutrirecorder.app.data.MealSlot
+import com.nutrirecorder.app.data.MealWithItems
+import com.nutrirecorder.app.data.Nutrients
+import com.nutrirecorder.app.data.fmt
+import com.nutrirecorder.app.data.fmtKcal
+import com.nutrirecorder.app.food.FoodHit
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.tasks.await
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+import java.time.LocalDate
+
+// ---------------------------------------------------------------------------------------------
+// Search pane (used when adding to the diary, in the Foods tab, and when adding ingredients)
+// ---------------------------------------------------------------------------------------------
+
+@Composable
+fun SearchField(query: String, onQuery: (String) -> Unit, onSubmit: () -> Unit, onScan: (() -> Unit)?, modifier: Modifier = Modifier) {
+    OutlinedTextField(
+        value = query,
+        onValueChange = onQuery,
+        modifier = modifier.fillMaxWidth().testTag("search_field"),
+        placeholder = { Text("Search foods, e.g. oatmeal, 鸡胸肉") },
+        leadingIcon = { Icon(Icons.Filled.Search, null) },
+        trailingIcon = {
+            Row {
+                if (query.isNotEmpty()) IconButton(onClick = { onQuery("") }) { Icon(Icons.Filled.Clear, "Clear") }
+                if (onScan != null) TextButton(onClick = onScan, modifier = Modifier.testTag("scan_barcode")) { Text("Scan") }
+            }
+        },
+        singleLine = true,
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+        keyboardActions = KeyboardActions(onSearch = { onSubmit() }),
+        shape = RoundedCornerShape(14.dp),
+    )
+}
+
+/** Local matches while typing, then Open Food Facts and USDA after submitting. */
+fun LazyListScope.searchResults(state: SearchState, onPick: (FoodEntity) -> Unit, onSubmit: () -> Unit) {
+    if (state.query.isBlank()) {
+        item { EmptyHint("Type a food. Your own foods and the built-in USDA database show up as you type; online databases are searched when you submit.") }
+        return
+    }
+    if (state.local.isNotEmpty()) {
+        item { ResultHeader("My foods") }
+        items(state.local, key = { "local_${it.id}" }) { f -> FoodRow(f, onClick = { onPick(f) }) }
+    }
+    val offline = state.offline.distinctBy { it.sourceId }
+    if (offline.isNotEmpty()) {
+        item(key = "h_offline") { ResultHeader("USDA (offline)") }
+        items(offline, key = { "offline_${it.sourceId}" }) { hit -> HitRow(hit, onClick = { onPick(hit.toEntity()) }) }
+    }
+    if (state.submitted != state.query.trim()) {
+        item {
+            OutlinedButton(onClick = onSubmit, modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp).testTag("search_online")) {
+                Text("Search online for \"${state.query.trim()}\"")
+            }
+        }
+        return
+    }
+    onlineSection("Open Food Facts", state.off, "off", onPick)
+    // Foods already listed from the offline copy aren't repeated.
+    val shown = offline.mapTo(HashSet()) { it.sourceId }
+    onlineSection("USDA FoodData Central", state.usda.copy(results = state.usda.results.filterNot { it.sourceId in shown }), "usda", onPick)
+}
+
+private fun LazyListScope.onlineSection(title: String, s: SourceState, key: String, onPick: (FoodEntity) -> Unit) {
+    item(key = "h_$key") {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            ResultHeader(title, Modifier.weight(1f))
+            if (s.loading) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+        }
+    }
+    when {
+        s.error != null -> item(key = "e_$key") { EmptyHint("$title: ${s.error}") }
+        !s.loading && s.results.isEmpty() -> item(key = "n_$key") { EmptyHint("No matches") }
+        else -> items(s.results.distinctBy { it.sourceId }, key = { "${key}_${it.sourceId}" }) { hit -> HitRow(hit, onClick = { onPick(hit.toEntity()) }) }
+    }
+}
+
+@Composable
+private fun ResultHeader(text: String, modifier: Modifier = Modifier) {
+    Text(text, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary, modifier = modifier.padding(top = 12.dp, bottom = 4.dp))
+}
+
+@Composable
+fun FoodRow(f: FoodEntity, onClick: () -> Unit, trailing: @Composable (() -> Unit)? = null) {
+    val basis = if (f.per100g) "per 100 g" else "per ${f.servingLabel.ifBlank { "serving" }}"
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable(onClick = onClick).padding(vertical = 8.dp, horizontal = 4.dp).testTag("food_${f.id}_${f.sourceId}"),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(f.name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(
+                listOf(f.brand, "${fmtKcal(f.nutrients.kcal)} kcal $basis", f.source.label).filter { it.isNotBlank() }.joinToString(" · "),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            MacroLine(f.nutrients)
+        }
+        trailing?.invoke()
+    }
+}
+
+@Composable
+fun HitRow(h: FoodHit, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable(onClick = onClick).padding(vertical = 8.dp, horizontal = 4.dp).testTag("hit_${h.source.name}_${h.sourceId}"),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(h.name, style = MaterialTheme.typography.bodyLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(
+                listOf(h.brand, "${fmtKcal(h.per100.kcal)} kcal per 100 g", h.servingLabel.takeIf { it.isNotBlank() }?.let { "serving $it" } ?: "")
+                    .filter { it.isNotBlank() }.joinToString(" · "),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            MacroLine(h.per100)
+        }
+    }
+}
+
+@Composable
+fun MealRow(m: MealWithItems, onClick: () -> Unit, trailing: @Composable (() -> Unit)? = null) {
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable(onClick = onClick).padding(vertical = 8.dp, horizontal = 4.dp).testTag("meal_${m.meal.id}"),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(m.meal.name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            val per = if (m.meal.servings != 1.0) " per serving (makes ${fmt(m.meal.servings)})" else ""
+            Text(
+                "${m.items.size} item(s) · ${fmtKcal(m.perServing.kcal)} kcal$per",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            MacroLine(m.perServing)
+        }
+        trailing?.invoke()
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Barcode scanning (Google Play services code scanner: no camera permission)
+// ---------------------------------------------------------------------------------------------
+
+/** Returns the scanned code, null when cancelled; throws with a readable message otherwise. */
+suspend fun scanBarcode(context: Context): String? {
+    val options = GmsBarcodeScannerOptions.Builder()
+        .setBarcodeFormats(Barcode.FORMAT_EAN_13, Barcode.FORMAT_EAN_8, Barcode.FORMAT_UPC_A, Barcode.FORMAT_UPC_E, Barcode.FORMAT_CODE_128)
+        .build()
+    val scanner = GmsBarcodeScanning.getClient(context, options)
+    // The scanner UI is a Play services module; ask for it up front so a first scan doesn't fail.
+    try {
+        ModuleInstall.getClient(context).installModules(ModuleInstallRequest.newBuilder().addApi(scanner).build()).await()
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        // The scan below reports a readable error if the module still isn't there.
+    }
+    // Listeners instead of await(): closing the scanner is a normal "no code", not a coroutine cancellation.
+    return suspendCancellableCoroutine { cont ->
+        scanner.startScan()
+            .addOnSuccessListener { cont.resume(it.rawValue) }
+            .addOnCanceledListener { cont.resume(null) }
+            .addOnFailureListener { e ->
+                cont.resumeWithException(
+                    IllegalStateException("Barcode scanner unavailable: ${e.message?.ifBlank { null } ?: "Google Play services module not ready yet, try again in a moment"}"),
+                )
+            }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Add-to-diary screen
+// ---------------------------------------------------------------------------------------------
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun AddFoodScreen(
+    vm: FoodsViewModel,
+    day: LocalDate,
+    slot: MealSlot,
+    startMode: AddMode,
+    onClose: () -> Unit,
+    onCreateFood: (barcode: String?) -> Unit,
+) {
+    val search by vm.search.collectAsStateWithLifecycle()
+    val foods by vm.foods.collectAsStateWithLifecycle()
+    val meals by vm.meals.collectAsStateWithLifecycle()
+    val snackbar = remember { SnackbarHostState() }
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var tab by rememberSaveable { mutableStateOf(if (startMode == AddMode.MEALS) 2 else 0) }
+    var picked by remember { mutableStateOf<FoodEntity?>(null) }
+    var pickedMeal by remember { mutableStateOf<MealWithItems?>(null) }
+    var notFound by remember { mutableStateOf<String?>(null) }
+    var scanning by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) { vm.messages.collect { snackbar.showSnackbar(it) } }
+
+    fun scan() {
+        if (scanning) return
+        scanning = true
+        scope.launch {
+            try {
+                val code = scanBarcode(context) ?: return@launch
+                when (val r = vm.lookupBarcode(code)) {
+                    is BarcodeResult.Found -> picked = r.food
+                    is BarcodeResult.NotFound -> notFound = r.code
+                    is BarcodeResult.Failed -> snackbar.showSnackbar(r.message)
+                }
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                snackbar.showSnackbar(e.message ?: "Scan failed")
+            } finally {
+                scanning = false
+            }
+        }
+    }
+    // Scan once when opened in barcode mode, not again after rotation.
+    var autoScanned by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(startMode) { if (startMode == AddMode.BARCODE && !autoScanned) { autoScanned = true; scan() } }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("Add to ${slot.label.lowercase()} · ${dayTitle(day, LocalDate.now())}") },
+                navigationIcon = { IconButton(onClick = onClose, modifier = Modifier.testTag("close_add")) { Icon(Icons.Filled.ArrowBack, "Back") } },
+            )
+        },
+        snackbarHost = { SnackbarHost(snackbar) },
+    ) { pad ->
+        Column(Modifier.padding(pad).padding(horizontal = 16.dp)) {
+            SegmentedSwitcher(tab, listOf("Search", "My foods", "My meals"), { tab = it })
+            Spacer(Modifier.height(8.dp))
+            when (tab) {
+                0 -> {
+                    SearchField(search.query, vm::setQuery, vm::submitSearch, onScan = ::scan)
+                    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
+                        searchResults(search, onPick = { picked = it }, onSubmit = vm::submitSearch)
+                    }
+                }
+                1 -> LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
+                    item {
+                        TextButton(onClick = { onCreateFood(null) }) { Icon(Icons.Filled.Add, null); Text("New food") }
+                    }
+                    if (foods.isEmpty()) item { EmptyHint("No saved foods yet. Foods you log from a search are kept here.") }
+                    items(foods, key = { it.id }) { f -> FoodRow(f, onClick = { picked = f }) }
+                }
+                else -> LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
+                    if (meals.isEmpty()) item { EmptyHint("No meals yet. Create them in the Foods tab, or save a meal from the diary.") }
+                    items(meals, key = { it.meal.id }) { m -> MealRow(m, onClick = { pickedMeal = m }) }
+                }
+            }
+        }
+    }
+
+    picked?.let { f ->
+        PortionDialog(
+            food = f,
+            slot = slot,
+            confirmLabel = "Add",
+            onDismiss = { picked = null },
+            onConfirm = { amount, unit, s -> vm.logFood(day, s, f, amount, unit); picked = null },
+        )
+    }
+    pickedMeal?.let { m ->
+        MealLogDialog(m, slot, onDismiss = { pickedMeal = null }) { servings, s -> vm.logMeal(day, s, m, servings); pickedMeal = null }
+    }
+    notFound?.let { code ->
+        AlertDialog(
+            onDismissRequest = { notFound = null },
+            title = { Text("Product not found") },
+            text = { Text("Barcode $code isn't in Open Food Facts. Create it as your own food? Next time the barcode finds it.") },
+            confirmButton = { TextButton(onClick = { notFound = null; onCreateFood(code) }) { Text("Create food") } },
+            dismissButton = { TextButton(onClick = { notFound = null }) { Text("Cancel") } },
+        )
+    }
+}
+
+@Composable
+fun MealLogDialog(meal: MealWithItems, slot: MealSlot, onDismiss: () -> Unit, onConfirm: (Double, MealSlot) -> Unit) {
+    var servings by rememberSaveable { mutableStateOf("1") }
+    var s by remember { mutableStateOf(slot) }
+    val k = servings.toAmount() ?: 0.0
+    val n = meal.perServing.scale(k)
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(meal.meal.name) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                NumberField("Servings", servings, { servings = it }, Modifier.fillMaxWidth(), testTag = "meal_servings")
+                Text("${fmtKcal(n.kcal)} kcal", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                MacroLine(n)
+                SlotChipsWrapped(s) { s = it }
+            }
+        },
+        confirmButton = { TextButton(onClick = { onConfirm(k, s) }, enabled = k > 0, modifier = Modifier.testTag("meal_log_confirm")) { Text("Add") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
+// ---------------------------------------------------------------------------------------------
+// Foods tab: library, meals, online search
+// ---------------------------------------------------------------------------------------------
+
+@Composable
+fun FoodsTab(
+    vm: FoodsViewModel,
+    tab: Int,
+    onTab: (Int) -> Unit,
+    onEditFood: (Long?) -> Unit,
+    onEditMeal: (Long?) -> Unit,
+    onCreateFoodForBarcode: (String) -> Unit,
+) {
+    val search by vm.search.collectAsStateWithLifecycle()
+    val foods by vm.foods.collectAsStateWithLifecycle()
+    val meals by vm.meals.collectAsStateWithLifecycle()
+    var picked by remember { mutableStateOf<FoodEntity?>(null) }
+    var logMeal by remember { mutableStateOf<MealWithItems?>(null) }
+    var filter by rememberSaveable { mutableStateOf("") }
+    var scanning by remember { mutableStateOf(false) }
+    val snackbar = remember { SnackbarHostState() }
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(Unit) { vm.messages.collect { snackbar.showSnackbar(it) } }
+
+    Scaffold(
+        snackbarHost = { SnackbarHost(snackbar) },
+        floatingActionButton = {
+            when (tab) {
+                0 -> ExtendedFloatingActionButton(onClick = { onEditFood(null) }, icon = { Icon(Icons.Filled.Add, null) }, text = { Text("New food") }, modifier = Modifier.testTag("new_food"))
+                1 -> ExtendedFloatingActionButton(onClick = { onEditMeal(null) }, icon = { Icon(Icons.Filled.Add, null) }, text = { Text("New meal") }, modifier = Modifier.testTag("new_meal"))
+                else -> Unit
+            }
+        },
+    ) { pad ->
+        Column(Modifier.padding(pad).padding(horizontal = 16.dp).padding(top = 12.dp)) {
+            SegmentedSwitcher(tab, listOf("My foods", "My meals", "Search"), onTab)
+            Spacer(Modifier.height(8.dp))
+            when (tab) {
+                0 -> {
+                    OutlinedTextField(filter, { filter = it }, placeholder = { Text("Filter") }, singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp))
+                    val shown = foods.filter { filter.isBlank() || it.name.contains(filter, true) || it.brand.contains(filter, true) }
+                    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 88.dp)) {
+                        if (shown.isEmpty()) item { EmptyHint("Your foods: ones you create, and online foods you log or save.") }
+                        items(shown, key = { it.id }) { f ->
+                            FoodRow(f, onClick = { onEditFood(f.id) }) {
+                                IconButton(onClick = { vm.toggleFavorite(f) }) {
+                                    Icon(if (f.favorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder, if (f.favorite) "Unfavourite" else "Favourite", tint = if (f.favorite) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                        }
+                    }
+                }
+                1 -> LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 88.dp)) {
+                    if (meals.isEmpty()) item { EmptyHint("Meals you build here (or save from the diary) can be logged in one tap.") }
+                    items(meals, key = { it.meal.id }) { m ->
+                        MealRow(m, onClick = { onEditMeal(m.meal.id) }) {
+                            TextButton(onClick = { logMeal = m }, modifier = Modifier.testTag("log_meal_${m.meal.id}")) { Text("Log") }
+                        }
+                    }
+                }
+                else -> {
+                    SearchField(search.query, vm::setQuery, vm::submitSearch, onScan = {
+                        if (scanning) return@SearchField
+                        scanning = true
+                        scope.launch {
+                            try {
+                                val code = scanBarcode(context) ?: return@launch
+                                when (val r = vm.lookupBarcode(code)) {
+                                    is BarcodeResult.Found -> picked = r.food
+                                    is BarcodeResult.NotFound -> onCreateFoodForBarcode(r.code)
+                                    is BarcodeResult.Failed -> snackbar.showSnackbar(r.message)
+                                }
+                            } catch (e: Exception) {
+                                if (e is kotlinx.coroutines.CancellationException) throw e
+                                snackbar.showSnackbar(e.message ?: "Scan failed")
+                            } finally {
+                                scanning = false
+                            }
+                        }
+                    })
+                    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
+                        searchResults(search, onPick = { picked = it }, onSubmit = vm::submitSearch)
+                    }
+                }
+            }
+        }
+    }
+
+    picked?.let { f ->
+        PortionDialog(
+            food = f,
+            slot = MealSlot.forTime(java.time.LocalTime.now()),
+            confirmLabel = "Log today",
+            onDismiss = { picked = null },
+            onConfirm = { amount, unit, s -> vm.logFood(LocalDate.now(), s, f, amount, unit); picked = null },
+            extraAction = if (f.id == 0L || !f.favorite) "Save" to { vm.saveToLibrary(f); picked = null } else null,
+        )
+    }
+    logMeal?.let { m ->
+        MealLogDialog(m, MealSlot.forTime(java.time.LocalTime.now()), onDismiss = { logMeal = null }) { servings, s ->
+            vm.logMeal(LocalDate.now(), s, m, servings); logMeal = null
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Custom food editor
+// ---------------------------------------------------------------------------------------------
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun FoodEditorScreen(vm: FoodsViewModel, foodId: Long?, barcode: String?, onClose: () -> Unit) {
+    var original by remember { mutableStateOf<FoodEntity?>(null) }
+    var loaded by remember { mutableStateOf(foodId == null) }
+    LaunchedEffect(foodId) {
+        if (foodId != null) { original = vm.food(foodId); loaded = true }
+    }
+    if (!loaded) return
+    val base = original ?: vm.newFood(barcode)
+    var confirmDelete by remember { mutableStateOf(false) }
+    FoodEditorContent(
+        initial = base,
+        isNew = original == null,
+        onClose = onClose,
+        onSave = { vm.saveFood(it) { onClose() } },
+        onDelete = { confirmDelete = true },
+    )
+    if (confirmDelete && original != null) {
+        AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            title = { Text("Delete ${original!!.name}?") },
+            text = { Text("Diary entries and meals that used it keep their values.") },
+            confirmButton = { TextButton(onClick = { vm.deleteFood(original!!); confirmDelete = false; onClose() }) { Text("Delete") } },
+            dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancel") } },
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun FoodEditorContent(initial: FoodEntity, isNew: Boolean, onClose: () -> Unit, onSave: (FoodEntity) -> Unit, onDelete: () -> Unit) {
+    var name by rememberSaveable { mutableStateOf(initial.name) }
+    var brand by rememberSaveable { mutableStateOf(initial.brand) }
+    var per100 by rememberSaveable { mutableStateOf(initial.per100g) }
+    var servingGrams by rememberSaveable { mutableStateOf(initial.servingGrams.toField()) }
+    var servingLabel by rememberSaveable { mutableStateOf(initial.servingLabel) }
+    var kcal by rememberSaveable { mutableStateOf(if (isNew) "" else initial.nutrients.kcal.toField()) }
+    var p by rememberSaveable { mutableStateOf(if (isNew) "" else initial.nutrients.protein.toField()) }
+    var c by rememberSaveable { mutableStateOf(if (isNew) "" else initial.nutrients.carbs.toField()) }
+    var f by rememberSaveable { mutableStateOf(if (isNew) "" else initial.nutrients.fat.toField()) }
+    var fiber by rememberSaveable { mutableStateOf(initial.nutrients.fiber.toField()) }
+    var sugar by rememberSaveable { mutableStateOf(initial.nutrients.sugar.toField()) }
+    var sodium by rememberSaveable { mutableStateOf(initial.nutrients.sodiumMg.toField()) }
+    val macroKcal = (p.toAmount() ?: 0.0) * 4 + (c.toAmount() ?: 0.0) * 4 + (f.toAmount() ?: 0.0) * 9
+    val resolvedKcal = kcal.toAmount()?.takeIf { it > 0 } ?: macroKcal
+    val valid = name.isNotBlank() && resolvedKcal > 0
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text(if (isNew) "New food" else "Edit food") },
+                navigationIcon = { IconButton(onClick = onClose) { Icon(Icons.Filled.ArrowBack, "Back") } },
+                actions = {
+                    if (!isNew) TextButton(onClick = onDelete) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+                },
+            )
+        },
+    ) { pad ->
+        Column(
+            Modifier.padding(pad).padding(16.dp).verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            OutlinedTextField(name, { name = it }, label = { Text("Name") }, singleLine = true, modifier = Modifier.fillMaxWidth().testTag("food_name"))
+            OutlinedTextField(brand, { brand = it }, label = { Text("Brand (optional)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            initial.sourceId?.takeIf { initial.source == FoodSource.CUSTOM }?.let { Text("Barcode $it", style = MaterialTheme.typography.bodySmall) }
+            if (initial.source != FoodSource.CUSTOM) Text("From ${initial.source.label}; your edits are kept.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("Values are", style = MaterialTheme.typography.labelLarge)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(selected = per100, onClick = { per100 = true }, label = { Text("per 100 g") }, modifier = Modifier.testTag("basis_100g"))
+                FilterChip(selected = !per100, onClick = { per100 = false }, label = { Text("per serving") }, modifier = Modifier.testTag("basis_serving"))
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(servingLabel, { servingLabel = it }, label = { Text("Serving name") }, placeholder = { Text("1 cup") }, singleLine = true, modifier = Modifier.weight(1f))
+                NumberField("Serving weight", servingGrams, { servingGrams = it }, Modifier.weight(1f), "g")
+            }
+            if (!per100 && servingGrams.toAmount() == null) Text("Without a serving weight this food can only be logged in servings.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            NumberField("Calories", kcal, { kcal = it }, Modifier.fillMaxWidth(), "kcal", testTag = "food_kcal")
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                NumberField("Protein", p, { p = it }, Modifier.weight(1f), "g", testTag = "food_protein")
+                NumberField("Carbs", c, { c = it }, Modifier.weight(1f), "g", testTag = "food_carbs")
+                NumberField("Fat", f, { f = it }, Modifier.weight(1f), "g", testTag = "food_fat")
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                NumberField("Fibre", fiber, { fiber = it }, Modifier.weight(1f), "g")
+                NumberField("Sugar", sugar, { sugar = it }, Modifier.weight(1f), "g")
+                NumberField("Sodium", sodium, { sodium = it }, Modifier.weight(1f), "mg")
+            }
+            if ((kcal.toAmount() ?: 0.0) <= 0 && macroKcal > 0) Text("Calories will be ${fmtKcal(macroKcal)} kcal (from macros).", style = MaterialTheme.typography.bodySmall)
+            com.nutrirecorder.app.profile.TargetCalculator.mismatch(kcal.toAmount() ?: 0.0, p.toAmount() ?: 0.0, c.toAmount() ?: 0.0, f.toAmount() ?: 0.0)?.let {
+                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary)
+            }
+            Button(
+                onClick = {
+                    onSave(
+                        initial.copy(
+                            name = name.trim(),
+                            brand = brand.trim(),
+                            per100g = per100,
+                            servingGrams = servingGrams.toAmount()?.takeIf { it > 0 },
+                            servingLabel = servingLabel.trim(),
+                            nutrients = Nutrients(
+                                kcal = resolvedKcal,
+                                protein = p.toAmount() ?: 0.0,
+                                carbs = c.toAmount() ?: 0.0,
+                                fat = f.toAmount() ?: 0.0,
+                                fiber = fiber.toAmount(),
+                                sugar = sugar.toAmount(),
+                                sodiumMg = sodium.toAmount(),
+                            ),
+                            favorite = if (isNew) true else initial.favorite,
+                        ),
+                    )
+                },
+                enabled = valid,
+                modifier = Modifier.fillMaxWidth().testTag("food_save"),
+            ) { Text("Save") }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Meal editor
+// ---------------------------------------------------------------------------------------------
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun MealEditorScreen(vm: FoodsViewModel, mealId: Long?, onClose: () -> Unit) {
+    var loaded by remember { mutableStateOf(mealId == null) }
+    var original by remember { mutableStateOf<MealWithItems?>(null) }
+    LaunchedEffect(mealId) {
+        if (mealId != null) original = vm.meal(mealId)
+        vm.openDraft(mealId ?: 0L, original?.items.orEmpty())
+        loaded = true
+    }
+    if (!loaded) return
+    fun close() { vm.closeDraft(); onClose() }
+    // Leaving without saving drops the draft, so reopening the meal shows what's saved.
+    BackHandler { close() }
+    var confirmDelete by remember { mutableStateOf(false) }
+    val search by vm.search.collectAsStateWithLifecycle()
+    val foods by vm.foods.collectAsStateWithLifecycle()
+    MealEditorContent(
+        initial = original,
+        items = vm.mealDraft,
+        search = search,
+        libraryFoods = foods,
+        onQuery = vm::setQuery,
+        onSubmit = vm::submitSearch,
+        onClose = ::close,
+        onSave = { meal, items -> vm.saveMeal(meal, items) { close() } },
+        onDelete = { confirmDelete = true },
+    )
+    if (confirmDelete && original != null) {
+        AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            title = { Text("Delete ${original!!.meal.name}?") },
+            text = { Text("Diary entries already logged from it are kept.") },
+            confirmButton = { TextButton(onClick = { vm.deleteMeal(original!!.meal); confirmDelete = false; close() }) { Text("Delete") } },
+            dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancel") } },
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun MealEditorContent(
+    initial: MealWithItems?,
+    /** The ingredient list being edited (owned by the caller so it survives rotation). */
+    items: SnapshotStateList<MealItemEntity>,
+    search: SearchState,
+    libraryFoods: List<FoodEntity>,
+    onQuery: (String) -> Unit,
+    onSubmit: () -> Unit,
+    onClose: () -> Unit,
+    onSave: (MealEntity, List<MealItemEntity>) -> Unit,
+    onDelete: () -> Unit,
+) {
+    var name by rememberSaveable { mutableStateOf(initial?.meal?.name.orEmpty()) }
+    var servings by rememberSaveable { mutableStateOf(fmt(initial?.meal?.servings ?: 1.0)) }
+    var notes by rememberSaveable { mutableStateOf(initial?.meal?.notes.orEmpty()) }
+    var picking by remember { mutableStateOf(false) }
+    var portionFor by remember { mutableStateOf<FoodEntity?>(null) }
+    var editItem by remember { mutableStateOf<Int?>(null) }
+    var manual by remember { mutableStateOf(false) }
+    val total = Nutrients.sum(items.map { it.nutrients })
+    val perServing = total.scale(1.0 / (servings.toAmount()?.takeIf { it > 0 } ?: 1.0))
+
+    BackHandler(enabled = picking) { picking = false }
+    if (picking) {
+        IngredientPicker(
+            search = search,
+            libraryFoods = libraryFoods,
+            onQuery = onQuery,
+            onSubmit = onSubmit,
+            onPick = { portionFor = it },
+            onManual = { picking = false; manual = true },
+            onClose = { picking = false },
+        )
+    } else {
+        Scaffold(
+            topBar = {
+                TopAppBar(
+                    title = { Text(if (initial == null) "New meal" else "Edit meal") },
+                    navigationIcon = { IconButton(onClick = onClose) { Icon(Icons.Filled.ArrowBack, "Back") } },
+                    actions = { if (initial != null) TextButton(onClick = onDelete) { Text("Delete", color = MaterialTheme.colorScheme.error) } },
+                )
+            },
+        ) { pad ->
+            LazyColumn(Modifier.padding(pad).fillMaxSize().testTag("meal_editor_list"), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                item { OutlinedTextField(name, { name = it }, label = { Text("Meal name") }, singleLine = true, modifier = Modifier.fillMaxWidth().testTag("meal_name")) }
+                item {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        NumberField("Makes servings", servings, { servings = it }, Modifier.weight(1f), testTag = "meal_makes")
+                        Column(Modifier.weight(1.4f)) {
+                            Text("${fmtKcal(perServing.kcal)} kcal / serving", fontWeight = FontWeight.Bold, modifier = Modifier.testTag("meal_per_serving"))
+                            MacroLine(perServing)
+                        }
+                    }
+                }
+                item { ResultHeader("Ingredients (${items.size}) · ${fmtKcal(total.kcal)} kcal total") }
+                if (items.isEmpty()) item { EmptyHint("Add ingredients from your foods, the online databases, or type them in.") }
+                items(items.size) { i ->
+                    val it = items[i]
+                    Row(Modifier.fillMaxWidth().clickable { editItem = i }.padding(vertical = 6.dp).testTag("meal_item_$i"), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(it.name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(it.amountLabel, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Text("${fmtKcal(it.nutrients.kcal)} kcal")
+                        IconButton(onClick = { if (i in items.indices) items.removeAt(i) }) { Icon(Icons.Filled.Clear, "Remove ${it.name}") }
+                    }
+                }
+                item {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = { onQuery(""); picking = true }, modifier = Modifier.testTag("add_ingredient")) { Icon(Icons.Filled.Add, null); Text("Ingredient") }
+                        OutlinedButton(onClick = { manual = true }, modifier = Modifier.testTag("add_manual_item")) { Text("Type values") }
+                    }
+                }
+                item { OutlinedTextField(notes, { notes = it }, label = { Text("Notes (optional)") }, modifier = Modifier.fillMaxWidth()) }
+                item {
+                    Button(
+                        onClick = {
+                            onSave(
+                                (initial?.meal ?: MealEntity(name = "")).copy(name = name.trim(), notes = notes.trim(), servings = servings.toAmount()?.takeIf { it > 0 } ?: 1.0),
+                                items.toList(),
+                            )
+                        },
+                        enabled = name.isNotBlank() && items.isNotEmpty(),
+                        modifier = Modifier.fillMaxWidth().testTag("meal_save"),
+                    ) { Text("Save meal") }
+                }
+            }
+        }
+    }
+
+    portionFor?.let { f ->
+        PortionDialog(
+            food = f,
+            slot = null,
+            confirmLabel = "Add",
+            onDismiss = { portionFor = null },
+            onConfirm = { amount, unit, _ ->
+                items += MealItemEntity(
+                    mealId = 0, position = items.size,
+                    name = if (f.brand.isNotBlank()) "${f.name} (${f.brand})" else f.name,
+                    amountLabel = f.portionLabel(amount, unit),
+                    grams = f.gramsFor(amount, unit),
+                    nutrients = f.nutrientsFor(amount, unit),
+                    foodId = f.id.takeIf { it != 0L },
+                )
+                portionFor = null
+                picking = false
+            },
+        )
+    }
+    if (manual || editItem != null) {
+        val existing = editItem?.let { items.getOrNull(it) }
+        ItemValuesDialog(
+            initial = existing,
+            onDismiss = { manual = false; editItem = null },
+            onSave = { item ->
+                val idx = editItem
+                if (idx != null && idx < items.size) items[idx] = item else items += item
+                manual = false; editItem = null
+            },
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun IngredientPicker(
+    search: SearchState,
+    libraryFoods: List<FoodEntity>,
+    onQuery: (String) -> Unit,
+    onSubmit: () -> Unit,
+    onPick: (FoodEntity) -> Unit,
+    onManual: () -> Unit,
+    onClose: () -> Unit,
+) {
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("Add ingredient") },
+                navigationIcon = { IconButton(onClick = onClose) { Icon(Icons.Filled.ArrowBack, "Back") } },
+                actions = { TextButton(onClick = onManual) { Text("Type values") } },
+            )
+        },
+    ) { pad ->
+        Column(Modifier.padding(pad).padding(horizontal = 16.dp)) {
+            SearchField(search.query, onQuery, onSubmit, onScan = null)
+            LazyColumn(Modifier.fillMaxSize()) {
+                if (search.query.isBlank()) {
+                    item { ResultHeader("My foods") }
+                    items(libraryFoods, key = { "lib_${it.id}" }) { f -> FoodRow(f, onClick = { onPick(f) }) }
+                } else {
+                    searchResults(search, onPick, onSubmit)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ItemValuesDialog(initial: MealItemEntity?, onDismiss: () -> Unit, onSave: (MealItemEntity) -> Unit) {
+    var name by remember { mutableStateOf(initial?.name.orEmpty()) }
+    var amount by remember { mutableStateOf(initial?.amountLabel.orEmpty()) }
+    var grams by remember { mutableStateOf(initial?.grams.toField()) }
+    var kcal by remember { mutableStateOf(initial?.nutrients?.kcal.toField()) }
+    var p by remember { mutableStateOf(initial?.nutrients?.protein.toField()) }
+    var c by remember { mutableStateOf(initial?.nutrients?.carbs.toField()) }
+    var f by remember { mutableStateOf(initial?.nutrients?.fat.toField()) }
+    val macroKcal = (p.toAmount() ?: 0.0) * 4 + (c.toAmount() ?: 0.0) * 4 + (f.toAmount() ?: 0.0) * 9
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (initial == null) "Ingredient" else "Edit ingredient") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(name, { name = it }, label = { Text("Name") }, singleLine = true, modifier = Modifier.fillMaxWidth().testTag("item_name"))
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedTextField(amount, { amount = it }, label = { Text("Amount") }, singleLine = true, modifier = Modifier.weight(1f))
+                    NumberField("Weight", grams, { grams = it }, Modifier.weight(1f), "g")
+                }
+                NumberField("Calories", kcal, { kcal = it }, Modifier.fillMaxWidth(), "kcal", testTag = "item_kcal")
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    NumberField("Protein", p, { p = it }, Modifier.weight(1f), "g")
+                    NumberField("Carbs", c, { c = it }, Modifier.weight(1f), "g")
+                    NumberField("Fat", f, { f = it }, Modifier.weight(1f), "g")
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = name.isNotBlank() && (kcal.toAmount()?.takeIf { it > 0 } ?: macroKcal) > 0,
+                onClick = {
+                    val newKcal = kcal.toAmount()?.takeIf { it > 0 } ?: macroKcal
+                    // Fibre, sugar and sodium aren't edited here; keep them in proportion to the calories.
+                    val oldKcal = initial?.nutrients?.kcal ?: 0.0
+                    val k = if (oldKcal > 0) newKcal / oldKcal else 1.0
+                    onSave(
+                        MealItemEntity(
+                            mealId = initial?.mealId ?: 0, position = initial?.position ?: 0, name = name.trim(),
+                            amountLabel = amount.trim().ifBlank { grams.toAmount()?.let { "${fmt(it)} g" }.orEmpty() },
+                            grams = grams.toAmount(),
+                            nutrients = (initial?.nutrients ?: Nutrients()).scale(k).copy(
+                                kcal = newKcal, protein = p.toAmount() ?: 0.0, carbs = c.toAmount() ?: 0.0, fat = f.toAmount() ?: 0.0,
+                            ),
+                            foodId = initial?.foodId,
+                        ),
+                    )
+                },
+                modifier = Modifier.testTag("item_save"),
+            ) { Text("Save") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}

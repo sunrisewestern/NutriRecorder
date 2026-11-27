@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">NutriRecorder</string>
+    <string name="export_permission_label">Read NutriRecorder nutrition log</string>
+    <string name="export_permission_description">Allows the app to read the food you logged in NutriRecorder, with daily calories, macros and targets.</string>
+</resources>

@@ -1,0 +1,80 @@
+package com.nutrirecorder.app
+
+import android.app.Application
+import com.nutrirecorder.app.ai.AiService
+import com.nutrirecorder.app.data.NutriDatabase
+import com.nutrirecorder.app.data.NutriRepository
+import com.nutrirecorder.app.food.OpenFoodFactsClient
+import com.nutrirecorder.app.food.UsdaClient
+import com.nutrirecorder.app.health.HealthConnectManager
+import com.nutrirecorder.app.health.HealthConnectSink
+import com.nutrirecorder.app.health.HealthConnectSync
+import com.nutrirecorder.app.health.SamsungHealthSource
+import com.nutrirecorder.app.health.SyncOutcome
+import com.nutrirecorder.app.profile.AppPrefs
+import com.nutrirecorder.app.profile.ProfileStore
+import com.nutrirecorder.app.training.TrainingRepository
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
+import java.time.LocalDateTime
+import java.time.format.DateTimeFormatter
+
+/** Application object and simple service locator (same pattern as Run Analyzer). */
+class NutriApp : Application() {
+    private var db: NutriDatabase? = null
+    private var repo: NutriRepository? = null
+    private var sync: HealthConnectSync? = null
+
+    /** One instance, so its mutex keeps two syncs from running at the same time. */
+    private val hcSync: HealthConnectSync
+        @Synchronized get() = sync ?: HealthConnectSync(database.entryDao(), database.outboxDao(), HealthConnectSink(healthConnect)).also { sync = it }
+
+    val database: NutriDatabase
+        @Synchronized get() = db ?: NutriDatabase.create(this).also { db = it }
+
+    val repository: NutriRepository
+        @Synchronized get() = repo ?: NutriRepository(database, onDiaryChanged = { if (prefs.hcAutoSync) syncHealthConnect() }).also { repo = it }
+
+    val prefs by lazy { AppPrefs(this) }
+    val profileStore by lazy { ProfileStore(this) }
+    val healthConnect by lazy { HealthConnectManager(this) }
+    val samsung by lazy { SamsungHealthSource(this) }
+    val training by lazy { TrainingRepository(this, healthConnect, samsung, prefs) }
+    val ai: AiService get() = AiService(this, database.providerDao())
+    val openFoodFacts by lazy { OpenFoodFactsClient() }
+    val usda by lazy { UsdaClient({ prefs.usdaApiKey }) }
+    val usdaOffline by lazy { com.nutrirecorder.app.food.UsdaOffline.create(this) }
+
+    val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    override fun onCreate() {
+        super.onCreate()
+        // Unpacks the bundled USDA foods in the background so the first search is instant.
+        appScope.launch { runCatching { usdaOffline.ensureLoaded() } }
+    }
+
+    private val _syncState = MutableStateFlow<SyncOutcome?>(null)
+    val syncState: StateFlow<SyncOutcome?> = _syncState
+
+    /** Pushes pending diary changes to Health Connect in the background. */
+    fun syncHealthConnect() {
+        appScope.launch {
+            val outcome = hcSync.run()
+            _syncState.value = outcome
+            val time = LocalDateTime.now().format(DateTimeFormatter.ofPattern("d MMM HH:mm"))
+            prefs.lastHcSync = if (outcome.error == null) "$time · ${outcome.written} written, ${outcome.deleted} deleted" else "$time · ${outcome.error}"
+        }
+    }
+
+    /** Instrumented tests swap in an in-memory database so they never touch real data. */
+    @Synchronized
+    fun useDatabaseForTests(testDb: NutriDatabase) {
+        db = testDb
+        repo = null
+        sync = null
+    }
+}

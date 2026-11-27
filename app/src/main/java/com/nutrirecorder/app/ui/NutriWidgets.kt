@@ -1,0 +1,306 @@
+package com.nutrirecorder.app.ui
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import com.nutrirecorder.app.data.FoodEntity
+import com.nutrirecorder.app.data.MealSlot
+import com.nutrirecorder.app.data.Nutrients
+import com.nutrirecorder.app.data.PortionUnit
+import com.nutrirecorder.app.data.fmt
+import com.nutrirecorder.app.data.fmtKcal
+import com.nutrirecorder.app.ui.theme.CarbsColor
+import com.nutrirecorder.app.ui.theme.FatColor
+import com.nutrirecorder.app.ui.theme.FiberColor
+import com.nutrirecorder.app.ui.theme.ProteinColor
+import kotlin.math.roundToInt
+
+/** A card with a title row and optional trailing content. */
+@Composable
+fun SectionCard(
+    title: String,
+    modifier: Modifier = Modifier,
+    subtitle: String? = null,
+    trailing: @Composable (() -> Unit)? = null,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Card(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    if (subtitle != null) Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                trailing?.invoke()
+            }
+            content()
+        }
+    }
+}
+
+/** Ring showing eaten vs target kcal, with remaining in the middle. */
+@Composable
+fun CalorieRing(eaten: Double, target: Double?, modifier: Modifier = Modifier, size: Dp = 132.dp) {
+    val primary = MaterialTheme.colorScheme.primary
+    val secondary = MaterialTheme.colorScheme.secondary
+    val tertiary = MaterialTheme.colorScheme.tertiary
+    val track = MaterialTheme.colorScheme.surfaceContainerHighest
+    val over = target != null && eaten > target * 1.05
+    val fraction = if (target == null || target <= 0) 0f else (eaten / target).toFloat().coerceIn(0f, 1f)
+    val remaining = target?.let { it - eaten }
+    Box(
+        modifier.size(size).semantics { contentDescription = "Calories ${fmtKcal(eaten)} of ${target?.let(::fmtKcal) ?: "no target"}" },
+        contentAlignment = Alignment.Center,
+    ) {
+        Canvas(Modifier.fillMaxSize()) {
+            val stroke = 12.dp.toPx()
+            val inset = stroke / 2
+            val arcSize = Size(this.size.width - stroke, this.size.height - stroke)
+            drawArc(track, -90f, 360f, false, Offset(inset, inset), arcSize, style = Stroke(stroke, cap = StrokeCap.Round))
+            if (fraction > 0f) {
+                val brush = if (over) Brush.sweepGradient(listOf(tertiary, Color(0xFFFF5252), tertiary))
+                else Brush.sweepGradient(listOf(primary, secondary, tertiary, primary))
+                drawArc(brush, -90f, 360f * fraction, false, Offset(inset, inset), arcSize, style = Stroke(stroke, cap = StrokeCap.Round))
+            }
+        }
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(fmtKcal(eaten), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, modifier = Modifier.testTag("kcal_eaten"))
+            Text(
+                when {
+                    remaining == null -> "kcal"
+                    remaining >= 0 -> "${fmtKcal(remaining)} left"
+                    else -> "${fmtKcal(-remaining)} over"
+                },
+                style = MaterialTheme.typography.labelMedium,
+                color = if (remaining != null && remaining < 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.testTag("kcal_remaining"),
+            )
+        }
+    }
+}
+
+@Composable
+fun MacroBar(label: String, value: Double, target: Double?, color: Color, modifier: Modifier = Modifier, unit: String = "g") {
+    Column(modifier) {
+        Row(verticalAlignment = Alignment.Bottom) {
+            Text(label, style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
+            Text(
+                if (target != null && target > 0) "${value.roundToInt()} / ${target.roundToInt()} $unit" else "${value.roundToInt()} $unit",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Spacer(Modifier.height(4.dp))
+        LinearProgressIndicator(
+            progress = { if (target == null || target <= 0) 0f else (value / target).toFloat().coerceIn(0f, 1f) },
+            modifier = Modifier.fillMaxWidth().height(6.dp),
+            color = color,
+            trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+            strokeCap = StrokeCap.Round,
+            gapSize = 0.dp,
+            drawStopIndicator = {},
+        )
+    }
+}
+
+/** "P 20 · C 30 · F 10" with macro colours. */
+@Composable
+fun MacroLine(n: Nutrients, modifier: Modifier = Modifier) {
+    Row(modifier, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        MacroTag("P", n.protein, ProteinColor)
+        MacroTag("C", n.carbs, CarbsColor)
+        MacroTag("F", n.fat, FatColor)
+        n.fiber?.takeIf { it > 0 }?.let { MacroTag("Fib", it, FiberColor) }
+    }
+}
+
+@Composable
+private fun MacroTag(label: String, v: Double, color: Color) {
+    Text(
+        "$label ${fmt(v)}",
+        style = MaterialTheme.typography.labelSmall,
+        color = color,
+        fontWeight = FontWeight.Medium,
+    )
+}
+
+/** Decimal number field that keeps the raw text while typing. */
+@Composable
+fun NumberField(
+    label: String,
+    value: String,
+    onValueChange: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    suffix: String? = null,
+    testTag: String? = null,
+) {
+    OutlinedTextField(
+        value = value,
+        onValueChange = { s -> onValueChange(s.filter { it.isDigit() || it == '.' || it == ',' }.replace(',', '.')) },
+        label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        suffix = suffix?.let { { Text(it) } },
+        singleLine = true,
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+        modifier = modifier.then(if (testTag != null) Modifier.testTag(testTag) else Modifier),
+    )
+}
+
+fun String.toAmount(): Double? = trim().replace(',', '.').toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0 }
+
+fun Double?.toField(): String = this?.let { fmt(it) }.orEmpty()
+
+@Composable
+fun SlotChips(selected: MealSlot, onSelect: (MealSlot) -> Unit, modifier: Modifier = Modifier) {
+    Row(modifier, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        MealSlot.entries.forEach { s ->
+            FilterChip(selected = s == selected, onClick = { onSelect(s) }, label = { Text(s.label) }, modifier = Modifier.testTag("slot_${s.name}"))
+        }
+    }
+}
+
+@Composable
+fun EmptyHint(text: String, modifier: Modifier = Modifier) {
+    Text(
+        text,
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = modifier.padding(vertical = 8.dp),
+    )
+}
+
+/**
+ * How much of [food] to log or add: amount + unit, live nutrients, and the meal slot when
+ * [slot] is given. [extraAction] adds a second button (e.g. "Save to My foods").
+ */
+@Composable
+fun PortionDialog(
+    food: FoodEntity,
+    slot: MealSlot?,
+    confirmLabel: String,
+    onDismiss: () -> Unit,
+    onConfirm: (amount: Double, unit: PortionUnit, slot: MealSlot) -> Unit,
+    extraAction: Pair<String, () -> Unit>? = null,
+) {
+    var unit by remember(food) { mutableStateOf(food.defaultUnit) }
+    var amountText by rememberSaveable(food.id, food.sourceId) {
+        mutableStateOf(if (food.defaultUnit == PortionUnit.GRAM) fmt(food.servingGrams ?: 100.0) else "1")
+    }
+    var chosenSlot by remember { mutableStateOf(slot ?: MealSlot.SNACK) }
+    val amount = amountText.toAmount() ?: 0.0
+    val n = food.nutrientsFor(amount, unit)
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(food.name, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (food.brand.isNotBlank()) Text(food.brand, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    NumberField(
+                        label = "Amount",
+                        value = amountText,
+                        onValueChange = { amountText = it },
+                        modifier = Modifier.weight(1f),
+                        suffix = if (unit == PortionUnit.GRAM) "g" else "×",
+                        testTag = "portion_amount",
+                    )
+                }
+                if (food.units.size > 1) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        food.units.forEach { u ->
+                            FilterChip(
+                                selected = u == unit,
+                                onClick = {
+                                    if (u != unit) {
+                                        // Keep the same quantity when switching units.
+                                        val grams = food.gramsFor(amount, unit)
+                                        amountText = when (u) {
+                                            PortionUnit.GRAM -> fmt(grams ?: 100.0)
+                                            PortionUnit.SERVING -> fmt(((grams ?: 0.0) / (food.servingGrams ?: 1.0)).takeIf { it > 0 } ?: 1.0)
+                                        }
+                                        unit = u
+                                    }
+                                },
+                                label = { Text(if (u == PortionUnit.GRAM) "grams" else food.servingLabel.ifBlank { "servings" }, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            )
+                        }
+                    }
+                }
+                Text("${fmtKcal(n.kcal)} kcal", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, modifier = Modifier.testTag("portion_kcal"))
+                MacroLine(n)
+                if (slot != null) SlotChipsWrapped(chosenSlot) { chosenSlot = it }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onConfirm(amount, unit, chosenSlot) }, enabled = amount > 0, modifier = Modifier.testTag("portion_confirm")) { Text(confirmLabel) }
+        },
+        dismissButton = {
+            Row {
+                extraAction?.let { (label, action) -> TextButton(onClick = action) { Text(label) } }
+                TextButton(onClick = onDismiss) { Text("Cancel") }
+            }
+        },
+    )
+}
+
+/** Slot chips in two rows (fits dialogs). */
+@Composable
+fun SlotChipsWrapped(selected: MealSlot, onSelect: (MealSlot) -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        MealSlot.entries.chunked(2).forEach { row ->
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                row.forEach { s ->
+                    FilterChip(selected = s == selected, onClick = { onSelect(s) }, label = { Text(s.label) }, modifier = Modifier.width(120.dp).testTag("slot_${s.name}"))
+                }
+            }
+        }
+    }
+}
