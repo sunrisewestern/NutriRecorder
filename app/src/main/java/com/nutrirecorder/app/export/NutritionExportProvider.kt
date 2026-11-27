@@ -11,7 +11,7 @@ import com.nutrirecorder.app.NutriApp
 import com.nutrirecorder.app.data.DayTotal
 import com.nutrirecorder.app.data.LogEntryEntity
 import com.nutrirecorder.app.data.TargetEntity
-import com.nutrirecorder.app.data.targetFor
+import com.nutrirecorder.app.data.resolve
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
@@ -72,7 +72,7 @@ class NutritionExportProvider : ContentProvider() {
                         val to = LocalDate.now()
                         val from = to.minusDays(days - 1L)
                         val repo = app.repository
-                        build(from, to, repo.totals(from, to), repo.entriesBetween(from, to), repo.observeTargets().first())
+                        build(from, to, repo.totals(from, to), repo.entriesBetween(from, to), repo.observeTargets().first(), repo.observeDayTargets().first().associateBy { it.epochDay })
                     }
                     ParcelFileDescriptor.AutoCloseOutputStream(write).use { it.write(json.toByteArray(Charsets.UTF_8)) }
                 } catch (e: Exception) {
@@ -97,7 +97,10 @@ class NutritionExportProvider : ContentProvider() {
         val ALLOWED_CALLERS = setOf("com.lifttracker.app", "com.lifttracker.app.dev", "com.healthanalyzer.app", "com.healthanalyzer.app.dev")
         const val SCHEMA_VERSION = 1
 
-        fun build(from: LocalDate, to: LocalDate, totals: List<DayTotal>, entries: List<LogEntryEntity>, targets: List<TargetEntity>): String {
+        fun build(
+            from: LocalDate, to: LocalDate, totals: List<DayTotal>, entries: List<LogEntryEntity>, targets: List<TargetEntity>,
+            dayTargets: Map<Long, com.nutrirecorder.app.data.DayTargetEntity> = emptyMap(),
+        ): String {
             val byDay = entries.groupBy { it.epochDay }
             val totalsByDay = totals.associateBy { it.epochDay }
             val days = JSONArray()
@@ -110,7 +113,7 @@ class NutritionExportProvider : ContentProvider() {
                         put("date", d.toString())
                         put("kcal", t.kcal.round1()); put("proteinG", t.protein.round1()); put("carbsG", t.carbs.round1()); put("fatG", t.fat.round1())
                         t.fiber?.let { put("fiberG", it.round1()) }
-                        targets.targetFor(e)?.let { put("target", targetJson(it)) }
+                        targets.resolve(LocalDate.ofEpochDay(e), dayTargets)?.let { put("target", targetJson(it.asEntity())) }
                         put("entries", JSONArray().apply {
                             byDay[e].orEmpty().forEach { x ->
                                 put(JSONObject().apply {
@@ -133,7 +136,7 @@ class NutritionExportProvider : ContentProvider() {
                 put("exportedAt", Instant.now().toString())
                 put("from", from.toString())
                 put("to", to.toString())
-                targets.targetFor(to.toEpochDay())?.let { put("currentTarget", targetJson(it)) }
+                targets.resolve(to, dayTargets)?.let { put("currentTarget", targetJson(it.asEntity())) }
                 put("days", days)
             }.toString()
         }

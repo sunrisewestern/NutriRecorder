@@ -4,6 +4,14 @@ import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Icon
+import androidx.compose.material.icons.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.Icons
+import androidx.compose.foundation.clickable
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -32,6 +40,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
@@ -53,13 +64,14 @@ import com.nutrirecorder.app.ui.theme.ThemeMode
 import com.nutrirecorder.app.ui.theme.ThemePreset
 
 @Composable
-fun SettingsScreen(vm: SettingsViewModel) {
+fun SettingsScreen(vm: SettingsViewModel, onSettingsRestored: () -> Unit = {}) {
     val providers by vm.providers.collectAsStateWithLifecycle()
     val tasks by vm.tasks.collectAsStateWithLifecycle()
     val theme by vm.theme.collectAsStateWithLifecycle()
     val hc by vm.hc.collectAsStateWithLifecycle()
     val unsynced by vm.unsynced.collectAsStateWithLifecycle()
     val usdaKey by vm.usdaKey.collectAsStateWithLifecycle()
+    val providerModels by vm.providerModels.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val app = context.applicationContext as NutriApp
     var editing by remember { mutableStateOf<ProviderForm?>(null) }
@@ -67,106 +79,183 @@ fun SettingsScreen(vm: SettingsViewModel) {
 
     LaunchedEffect(Unit) { vm.refreshHc() }
 
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        item {
-            SectionCard("AI providers", subtitle = "Bring your own model, same providers as Run Analyzer. Keys are encrypted with the Android Keystore.") {
-                if (providers.isEmpty()) EmptyHint("No provider yet. Photo estimates and AI targets need one.")
-                providers.forEach { p ->
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text(p.name, style = MaterialTheme.typography.bodyLarge)
-                            Text("${p.protocol.label} · ${p.model.ifBlank { "default model" }}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        TextButton(onClick = { vm.resetEditor(); editing = ProviderForm.from(p) }) { Text("Edit") }
+    var page by rememberSaveable { mutableStateOf<SettingsPage?>(null) }
+    BackHandler(enabled = page != null) { page = null }
+    val shown = page
+    if (shown == null) {
+        SettingsHub(
+            summaries = mapOf(
+                SettingsPage.PROVIDERS to if (providers.isEmpty()) "None yet" else providers.joinToString { it.name },
+                SettingsPage.MODELS to AiTask.entries.count { tasks[it].providerId != null }.let { n -> if (n == 0) "All jobs use the default provider" else "$n of ${AiTask.entries.size} jobs set" },
+                SettingsPage.HEALTH to when {
+                    !hc.available -> "Not available"
+                    !hc.canWrite -> "Access not granted"
+                    hc.autoSync -> if (unsynced == 0) "Syncing automatically · up to date" else "Syncing automatically · $unsynced waiting"
+                    else -> "Manual sync · $unsynced waiting"
+                },
+                SettingsPage.FOOD_DB to if (usdaKey.isBlank()) "USDA demo key" else "Own USDA key",
+                SettingsPage.APPEARANCE to "${theme.mode.label} · ${theme.preset.title}",
+                SettingsPage.ABOUT to "NutriRecorder ${BuildConfig.VERSION_NAME}",
+            ),
+            onOpen = { page = it },
+        )
+    } else {
+        Column(Modifier.fillMaxSize()) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = { page = null }, modifier = Modifier.testTag("settings_back")) { Icon(Icons.Filled.ArrowBack, "Back to settings") }
+                Text(shown.title, style = MaterialTheme.typography.titleLarge, modifier = Modifier.testTag("settings_page_title"))
+            }
+            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                when (shown) {
+                    SettingsPage.PROVIDERS -> {
+                        item {
+                            SectionCard("AI providers", subtitle = "Bring your own model, same providers as Run Analyzer. Keys are encrypted with the Android Keystore.") {
+                                if (providers.isEmpty()) EmptyHint("No provider yet. Photo estimates and AI targets need one.")
+                                providers.forEach { p ->
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Column(Modifier.weight(1f)) {
+                                            Text(p.name, style = MaterialTheme.typography.bodyLarge)
+                                            Text("${p.protocol.label} · ${p.model.ifBlank { "default model" }}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
+                                        TextButton(onClick = { vm.resetEditor(); editing = ProviderForm.from(p) }) { Text("Edit") }
+                                    }
+                                }
+                                Button(onClick = { vm.resetEditor(); editing = ProviderForm() }, modifier = Modifier.testTag("add_provider")) { Text("Add provider") }
                     }
                 }
-                Button(onClick = { vm.resetEditor(); editing = ProviderForm() }, modifier = Modifier.testTag("add_provider")) { Text("Add provider") }
-            }
-        }
-        item {
-            SectionCard("Model per job", subtitle = "Photo estimates need a model that accepts images (e.g. Claude, GPT-4o/5, Gemini).") {
-                listOf(AiTask.PHOTO, AiTask.TARGETS).forEach { task ->
-                    val t = tasks[task]
-                    Text(task.label, style = MaterialTheme.typography.titleSmall)
-                    Text(task.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Picker(
-                        label = "Provider",
-                        selected = providers.firstOrNull { it.id == t.providerId },
-                        options = providers,
-                        display = { it.name },
-                        onSelect = { vm.setTask(task, t.copy(providerId = it.id, model = "")) },
-                        placeholder = "Default (first provider)",
-                    )
-                    if (t.providerId != null) {
-                        OutlinedTextField(
-                            value = t.model,
-                            onValueChange = { vm.setTask(task, t.copy(model = it)) },
-                            label = { Text("Model ID (blank = provider's model)") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
+                }
+                SettingsPage.MODELS -> {
+            item {
+                SectionCard("Model per job", subtitle = "Pick a provider and model for each job. Photo estimates need a model that accepts images (e.g. Claude, GPT-4o/5, Gemini).") {
+                    AiTask.entries.forEach { task ->
+                        val t = tasks[task]
+                        Text(task.label, style = MaterialTheme.typography.titleSmall)
+                        Text(task.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Picker(
+                            label = "Provider",
+                            selected = providers.firstOrNull { it.id == t.providerId },
+                            options = providers,
+                            display = { it.name },
+                            onSelect = { vm.setTaskProvider(task, it.id) },
+                            placeholder = "Default (first provider)",
                         )
-                        TextButton(onClick = { vm.setTask(task, com.nutrirecorder.app.ai.TaskModel()) }) { Text("Use default") }
+                        val pid = t.providerId
+                        if (pid != null) {
+                            val listed = providerModels[pid] ?: ProviderModels()
+                            val providerModel = providers.firstOrNull { it.id == pid }?.model.orEmpty()
+                            OutlinedTextField(
+                                value = t.model,
+                                onValueChange = { vm.setTask(task, t.copy(model = it)) },
+                                label = { Text("Model ID (blank = provider's model)") },
+                                placeholder = { if (providerModel.isNotBlank()) Text(providerModel) },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth().testTag("task_model_${task.name}"),
+                            )
+                            if (listed.models.isNotEmpty()) {
+                                Picker(
+                                    label = "",
+                                    selected = listed.models.firstOrNull { it == t.model.trim() },
+                                    options = listed.models,
+                                    display = { it },
+                                    onSelect = { vm.setTask(task, t.copy(model = it)) },
+                                    placeholder = "Pick from ${listed.models.size} models…",
+                                    modifier = Modifier.testTag("task_models_${task.name}"),
+                                )
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                TextButton(onClick = { vm.fetchProviderModels(pid) }, enabled = !listed.loading, modifier = Modifier.testTag("task_fetch_${task.name}")) {
+                                    Text(if (listed.models.isEmpty()) "Fetch models" else "Refresh")
+                                }
+                                if (listed.loading) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                                Spacer(Modifier.weight(1f))
+                                TextButton(onClick = { vm.setTask(task, com.nutrirecorder.app.ai.TaskModel()) }) { Text("Use default") }
+                            }
+                            listed.error?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+                        }
+                        HorizontalDivider()
+                    }
+                }
+            }
+                }
+                SettingsPage.HEALTH -> {
+            item {
+                SectionCard("Health Connect", subtitle = "Writes each diary entry as a nutrition record; reads workouts, activity and body measurements.") {
+                    when {
+                        !hc.available && hc.needsUpdate -> Button(onClick = { context.startActivity(app.healthConnect.installIntent()) }) { Text("Update Health Connect") }
+                        !hc.available -> Text("Health Connect isn't available on this phone.")
+                        else -> {
+                            Text(
+                                "Write nutrition: ${if (hc.canWrite) "allowed" else "not allowed"} · Read: ${hc.readGranted}/${hc.readTotal}",
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.testTag("hc_status"),
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                if (!hc.canWrite || hc.readGranted < hc.readTotal) {
+                                    Button(onClick = { hcPermissions.launch(app.healthConnect.permissionsToRequest()) }, modifier = Modifier.testTag("hc_allow")) { Text("Allow access") }
+                                }
+                                OutlinedButton(onClick = { runCatching { context.startActivity(app.healthConnect.manageIntent()) } }) { Text("Open Health Connect") }
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f)) {
+                                    Text("Sync diary automatically", style = MaterialTheme.typography.bodyLarge)
+                                    Text("Adds, edits and deletes are sent right away", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                Switch(checked = hc.autoSync, onCheckedChange = vm::setAutoSync, enabled = hc.canWrite, modifier = Modifier.testTag("hc_autosync"))
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(if (unsynced == 0) "Everything is synced" else "$unsynced change(s) waiting", modifier = Modifier.weight(1f).testTag("hc_unsynced"))
+                                TextButton(onClick = vm::syncNow, enabled = hc.canWrite && unsynced > 0) { Text("Sync now") }
+                            }
+                            if (hc.lastSync.isNotBlank()) Text("Last sync: ${hc.lastSync}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+            }
+                }
+                SettingsPage.FOOD_DB -> {
+            item {
+                var key by remember(usdaKey) { mutableStateOf(usdaKey) }
+                SectionCard("Food databases", subtitle = "Open Food Facts (packaged foods, barcodes) needs no key. USDA FoodData Central works with a shared demo key (30 searches an hour); a free personal key from api.data.gov allows 1000.") {
+                    OutlinedTextField(
+                        key, { key = it }, label = { Text("USDA API key (optional)") }, singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TextButton(onClick = { vm.setUsdaKey(key) }, enabled = key != usdaKey) { Text("Save key") }
+                        TextButton(onClick = { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://fdc.nal.usda.gov/api-key-signup")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }) { Text("Get a free key") }
+                    }
+                }
+            }
+                }
+                SettingsPage.BACKUP -> {
+            item {
+                SectionCard("Backup", subtitle = "Back up to a file on this phone or a WebDAV folder (e.g. Nextcloud), by hand or on a schedule.") {
+                    val backupVm: BackupViewModel = androidx.lifecycle.viewmodel.compose.viewModel()
+                    BackupSection(backupVm) { kind ->
+                        if (kind == com.nutrirecorder.app.backup.BackupKind.CONFIG) { vm.reloadFromStorage(); onSettingsRestored() }
                     }
                     HorizontalDivider()
+                    AutoBackupSection()
                 }
             }
-        }
-        item {
-            SectionCard("Health Connect", subtitle = "Writes each diary entry as a nutrition record; reads workouts, activity and body measurements.") {
-                when {
-                    !hc.available && hc.needsUpdate -> Button(onClick = { context.startActivity(app.healthConnect.installIntent()) }) { Text("Update Health Connect") }
-                    !hc.available -> Text("Health Connect isn't available on this phone.")
-                    else -> {
-                        Text(
-                            "Write nutrition: ${if (hc.canWrite) "allowed" else "not allowed"} · Read: ${hc.readGranted}/${hc.readTotal}",
-                            style = MaterialTheme.typography.bodyMedium,
-                            modifier = Modifier.testTag("hc_status"),
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            if (!hc.canWrite || hc.readGranted < hc.readTotal) {
-                                Button(onClick = { hcPermissions.launch(app.healthConnect.permissionsToRequest()) }, modifier = Modifier.testTag("hc_allow")) { Text("Allow access") }
-                            }
-                            OutlinedButton(onClick = { runCatching { context.startActivity(app.healthConnect.manageIntent()) } }) { Text("Open Health Connect") }
-                        }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f)) {
-                                Text("Sync diary automatically", style = MaterialTheme.typography.bodyLarge)
-                                Text("Adds, edits and deletes are sent right away", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                            Switch(checked = hc.autoSync, onCheckedChange = vm::setAutoSync, enabled = hc.canWrite, modifier = Modifier.testTag("hc_autosync"))
-                        }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(if (unsynced == 0) "Everything is synced" else "$unsynced change(s) waiting", modifier = Modifier.weight(1f).testTag("hc_unsynced"))
-                            TextButton(onClick = vm::syncNow, enabled = hc.canWrite && unsynced > 0) { Text("Sync now") }
-                        }
-                        if (hc.lastSync.isNotBlank()) Text("Last sync: ${hc.lastSync}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
+                }
+                SettingsPage.APPEARANCE -> {
+            item { AppearanceCard(theme, vm::setTheme) }
+                }
+                SettingsPage.ABOUT -> {
+            item {
+                SectionCard("About") {
+                    Text("NutriRecorder ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        "Your diary stays on this phone. Data leaves it only for what you ask: food searches go to Open Food Facts / USDA, photos and AI questions go to your AI provider, and synced entries go to Health Connect.\n\n" +
+                            "Other apps (LiftTracker, Run Analyzer) can read your nutrition log at content://${context.packageName}.export/nutrition.json once you allow them.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             }
-        }
-        item {
-            var key by remember(usdaKey) { mutableStateOf(usdaKey) }
-            SectionCard("Food databases", subtitle = "Open Food Facts (packaged foods, barcodes) needs no key. USDA FoodData Central works with a shared demo key (30 searches an hour); a free personal key from api.data.gov allows 1000.") {
-                OutlinedTextField(
-                    key, { key = it }, label = { Text("USDA API key (optional)") }, singleLine = true,
-                    visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth(),
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TextButton(onClick = { vm.setUsdaKey(key) }, enabled = key != usdaKey) { Text("Save key") }
-                    TextButton(onClick = { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://fdc.nal.usda.gov/api-key-signup")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }) { Text("Get a free key") }
                 }
             }
-        }
-        item { AppearanceCard(theme, vm::setTheme) }
-        item {
-            SectionCard("About") {
-                Text("NutriRecorder ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.bodyMedium)
-                Text(
-                    "Your diary stays on this phone. Data leaves it only for what you ask: food searches go to Open Food Facts / USDA, photos and AI questions go to your AI provider, and synced entries go to Health Connect.\n\n" +
-                        "Other apps (LiftTracker, Run Analyzer) can read your nutrition log at content://${context.packageName}.export/nutrition.json once you allow them.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
             }
         }
     }
@@ -283,5 +372,43 @@ private fun ProviderEditorDialog(vm: SettingsViewModel, initial: ProviderForm, e
             confirmButton = { TextButton(onClick = { vm.deleteProvider(existing); confirmDelete = false; onDismiss() }) { Text("Delete") } },
             dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancel") } },
         )
+    }
+}
+
+/** The sections of Settings: a short main list, each section on its own page. */
+enum class SettingsPage(val group: String, val title: String) {
+    PROVIDERS("AI", "AI providers"),
+    MODELS("AI", "Model per job"),
+    HEALTH("Data", "Health Connect"),
+    FOOD_DB("Data", "Food databases"),
+    BACKUP("Data", "Backup & restore"),
+    APPEARANCE("App", "Appearance"),
+    ABOUT("App", "About & privacy"),
+}
+
+@Composable
+fun SettingsHub(summaries: Map<SettingsPage, String>, onOpen: (SettingsPage) -> Unit) {
+    LazyColumn(Modifier.fillMaxSize().testTag("settings_hub"), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        SettingsPage.entries.groupBy { it.group }.forEach { (group, pages) ->
+            item(key = group) {
+                Text(group, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(start = 4.dp))
+                Spacer(Modifier.size(4.dp))
+                androidx.compose.material3.Card(
+                    shape = androidx.compose.foundation.shape.RoundedCornerShape(16.dp),
+                    colors = androidx.compose.material3.CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                ) {
+                    pages.forEachIndexed { i, page ->
+                        if (i > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                        androidx.compose.material3.ListItem(
+                            headlineContent = { Text(page.title) },
+                            supportingContent = summaries[page]?.let { { Text(it, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) } },
+                            trailingContent = { Icon(Icons.Filled.KeyboardArrowRight, null) },
+                            colors = androidx.compose.material3.ListItemDefaults.colors(containerColor = androidx.compose.ui.graphics.Color.Transparent),
+                            modifier = Modifier.clickable { onOpen(page) }.testTag("settings_${page.name}"),
+                        )
+                    }
+                }
+            }
+        }
     }
 }

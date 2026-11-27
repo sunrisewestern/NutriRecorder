@@ -6,6 +6,8 @@ import android.content.Context
 enum class AiTask(val label: String, val description: String) {
     PHOTO("Food photo", "Estimating a meal from a photo (needs a model that accepts images)"),
     TARGETS("Targets", "Suggesting calorie and macro targets from your profile and training"),
+    DESCRIBE("Food & meal help", "Filling in a new food or building a meal from your description"),
+    DAILY("Daily adjustment", "Small changes to one day's targets for that day's training or plans"),
 }
 
 /**

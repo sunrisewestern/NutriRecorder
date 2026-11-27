@@ -17,6 +17,34 @@ data class PhotoEstimate(val items: List<EstimatedItem>, val notes: String) {
     val total: Nutrients get() = Nutrients.sum(items.map { it.nutrients })
 }
 
+/** A food the AI filled in from a description; values are per 100 g or per serving. */
+data class FoodSuggestion(
+    val name: String,
+    val brand: String,
+    val per100g: Boolean,
+    val servingLabel: String,
+    val servingGrams: Double?,
+    val nutrients: Nutrients,
+    val notes: String,
+)
+
+/** A meal the AI built from a description: its ingredients for the whole recipe. */
+data class MealSuggestion(val name: String, val servings: Double, val items: List<EstimatedItem>, val notes: String)
+
+/** AI weekday plan: differences per weekday and why. */
+data class WeekdaySuggestion(val plan: com.nutrirecorder.app.data.WeekdayPlan, val rationale: String)
+
+/** AI change for one day: the new values, why, and whether they had to be capped. */
+data class DailySuggestion(
+    val kcal: Double,
+    val protein: Double,
+    val carbs: Double,
+    val fat: Double,
+    val fiber: Double?,
+    val reason: String,
+    val capped: Boolean,
+)
+
 data class TargetSuggestion(
     val kcal: Double,
     val protein: Double,
@@ -64,6 +92,16 @@ object AiJson {
                 '{' -> depth++
                 '}' -> { depth--; if (depth == 0) return j }
             }
+        }
+        return -1
+    }
+
+    /** Where the first balanced {…} in [text] starts, or -1 (the JSON part after a model's prose). */
+    fun firstObjectStart(text: String): Int {
+        var i = text.indexOf('{')
+        while (i >= 0) {
+            if (matchingBrace(text, i) >= 0) return i
+            i = text.indexOf('{', i + 1)
         }
         return -1
     }
@@ -147,6 +185,78 @@ object NutritionAi {
         )
     }
 
+    // ---- Foods and meals from a description ----
+
+    val DESCRIBE_SYSTEM = """
+        You are a nutrition database expert. From a short description (a food name, a brand product, a recipe,
+        or label values the person typed) you give realistic nutrition values, using published food composition
+        data (USDA, national tables, manufacturers' labels) where you know them. Count cooking oil, butter and
+        sauces a recipe normally includes. Give one best estimate, never ranges. Reply with JSON only, no prose
+        and no code fences.
+    """.trimIndent()
+
+    fun foodPrompt(description: String, per100g: Boolean): String = buildString {
+        appendLine("Fill in the nutrition for this food: ${description.trim()}")
+        appendLine(
+            if (per100g) "Give values per 100 g (per 100 ml for drinks)."
+            else "Give values per typical serving, and name the serving (e.g. \"1 cup\", \"1 bar\") with its weight in grams.",
+        )
+        appendLine(
+            """
+            If label values are given in the description, use them exactly. Reply with exactly this JSON shape (numbers only):
+            {"name":"Greek yogurt, plain, 2% fat","brand":"","per":"${if (per100g) "100g" else "serving"}","serving_label":"1 pot",
+            "serving_grams":170,"kcal":73,"protein_g":9.9,"carbs_g":3.9,"fat_g":2,"fiber_g":0,"sugar_g":3.6,"sodium_mg":36,
+            "notes":"one short sentence on the source or assumptions"}
+            "brand" stays empty unless the description names one. Use the description's language for the name.
+            """.trimIndent(),
+        )
+    }
+
+    /** Throws [LlmException] when the answer has no usable values. */
+    fun parseFood(text: String, per100gRequested: Boolean): FoodSuggestion = with(AiJson) {
+        val o = objects(text).firstOrNull { it.has("kcal") || it.has("calories") || it.has("protein_g") }
+            ?: throw LlmException("The AI's answer didn't contain nutrition values. Try again or describe the food differently.")
+        val base = item(o.also { if (!it.has("name")) it.put("name", "Food") })
+            ?: throw LlmException("The AI's answer didn't contain nutrition values.")
+        if (base.nutrients.kcal <= 0) throw LlmException("The AI gave no calories for this food. Try describing it differently.")
+        val per = o.strAny("per", "basis").lowercase()
+        FoodSuggestion(
+            name = base.name,
+            brand = o.strAny("brand"),
+            per100g = if (per.isBlank()) per100gRequested else "100" in per,
+            servingLabel = o.strAny("serving_label", "serving", "serving_name"),
+            servingGrams = o.numAny("serving_grams", "serving_g", "serving_weight_g")?.takeIf { it > 0 },
+            nutrients = base.nutrients,
+            notes = o.strAny("notes", "note"),
+        )
+    }
+
+    fun mealPrompt(description: String, servings: Double?): String = buildString {
+        appendLine("Build a recipe / meal from this description: ${description.trim()}")
+        if (servings != null) appendLine("It makes ${com.nutrirecorder.app.data.fmt(servings)} serving(s); list ingredient amounts for the whole recipe.")
+        appendLine(
+            """
+            Split it into its ingredients with realistic amounts. Reply with exactly this JSON shape (numbers only):
+            {"name":"Chicken burrito bowl","servings":1,"items":[{"name":"cooked white rice","grams":180,"kcal":234,
+            "protein_g":4.3,"carbs_g":51,"fat_g":0.5,"fiber_g":0.7,"sugar_g":0.1,"sodium_mg":2}],
+            "notes":"one short sentence on the main assumptions"}
+            Use the description's language for names.
+            """.trimIndent(),
+        )
+    }
+
+    fun parseMeal(text: String): MealSuggestion = with(AiJson) {
+        val photo = parsePhoto(text)
+        if (photo.items.isEmpty()) throw LlmException("The AI didn't return any ingredients. Try describing the meal in more detail.")
+        val o = objects(text).firstOrNull { it.has("items") }
+        MealSuggestion(
+            name = o?.strAny("name", "meal", "title").orEmpty(),
+            servings = o?.numAny("servings", "serves")?.takeIf { it > 0 } ?: 1.0,
+            items = photo.items,
+            notes = photo.notes,
+        )
+    }
+
     // ---- Targets ----
 
     val TARGET_SYSTEM = """
@@ -195,10 +305,145 @@ object NutritionAi {
         return TargetSuggestion(kcal, protein, carbs, fat, fiber, rationale)
     }
 
+    // ---- Weekday plan ----
+
+    fun weekdayPrompt(profileText: String, trainingText: String, baseText: String, request: String): String = buildString {
+        appendLine("## My profile")
+        appendLine(profileText)
+        appendLine()
+        appendLine("## My recent training (look at which weekdays the long or hard sessions fall on)")
+        appendLine(trainingText.ifBlank { "No training data connected." })
+        appendLine()
+        appendLine("## My current daily targets (the same every day so far)")
+        appendLine(baseText)
+        if (request.isNotBlank()) {
+            appendLine()
+            appendLine("## What I want")
+            appendLine(request.trim())
+        }
+        appendLine()
+        appendLine(
+            """
+            Suggest how each weekday should differ from these targets (e.g. more carbohydrate on a long-run day,
+            a little less on rest days), keeping the weekly total close to 7 × the current calories unless I ask
+            otherwise. Explain briefly in Markdown (at most ~150 words), then end with a fenced json block holding
+            only the differences, with 0 for unchanged values and weekdays left out when they stay the same:
+            ```json
+            {"SUNDAY": {"kcal": 600, "protein_g": 0, "carbs_g": 130, "fat_g": 5}, "MONDAY": {"kcal": -200, "carbs_g": -50}}
+            ```
+            Weekday names in English capitals as shown.
+            """.trimIndent(),
+        )
+    }
+
+    /** Throws [LlmException] when no plan is found or a day would end below a safe intake. */
+    fun parseWeekdays(text: String, baseKcal: Double): WeekdaySuggestion = with(AiJson) {
+        // Weekday keys in any case ("SUNDAY", "Sunday", "sunday"); only objects with real day blocks count.
+        fun org.json.JSONObject.day(d: java.time.DayOfWeek): org.json.JSONObject? =
+            keys().asSequence().firstOrNull { it.equals(d.name, ignoreCase = true) }?.let { optJSONObject(it) }
+        val obj = objects(text).lastOrNull { o -> java.time.DayOfWeek.entries.any { o.day(it) != null } }
+            ?: throw LlmException("The AI's answer didn't end with a weekday block. Try again.")
+        var plan = com.nutrirecorder.app.data.WeekdayPlan()
+        for (d in java.time.DayOfWeek.entries) {
+            val o = obj.day(d) ?: continue
+            val a = com.nutrirecorder.app.data.DayAdjust(
+                kcal = o.numSigned("kcal", "calories") ?: 0.0,
+                protein = o.numSigned("protein_g", "protein") ?: 0.0,
+                carbs = o.numSigned("carbs_g", "carbohydrates_g", "carbs") ?: 0.0,
+                fat = o.numSigned("fat_g", "fat") ?: 0.0,
+                fiber = o.numSigned("fiber_g", "fibre_g", "fiber") ?: 0.0,
+            )
+            if (baseKcal + a.kcal < MIN_DAY_KCAL) throw LlmException("The AI suggested ${(baseKcal + a.kcal).toInt()} kcal for ${d.name.lowercase()}, which is too low. Try again.")
+            // A change as large as the whole day usually means absolute values were sent instead of differences.
+            if (a.kcal > baseKcal || baseKcal + a.kcal > 8000) throw LlmException("The AI's ${d.name.lowercase()} change (${a.kcal.toInt()} kcal) isn't plausible. Try again.")
+            plan = plan.with(d, a)
+        }
+        WeekdaySuggestion(plan, stripTargetBlock(text))
+    }
+
+    /** Like numAny, but keeps a leading minus ("-200", "−200 kcal"). */
+    private fun org.json.JSONObject.numSigned(vararg keys: String): Double? = keys.firstNotNullOfOrNull { k ->
+        if (!has(k)) return@firstNotNullOfOrNull null
+        when (val v = opt(k)) {
+            is Number -> v.toDouble().takeIf { it.isFinite() }
+            // The first number with the sign right before it: "-200", "−200 kcal", "–200", "~-200", "(+150)".
+            is String -> Regex("""([+\-−–])?\s*(\d+(?:[.,]\d+)?)""").find(v)?.let { m ->
+                val n = m.groupValues[2].replace(',', '.').toDouble()
+                if (m.groupValues[1] in setOf("-", "−", "–")) -n else n
+            }
+            else -> null
+        }
+    }
+
+    // ---- One day ----
+
+    val DAILY_SYSTEM = """
+        You are a sports dietitian making small, practical changes to one day's nutrition targets. The person's
+        plan is already set; you only fine-tune it for what happens that day (training done or planned, how
+        active the day is, the next day's training, how they feel). Keep changes modest. Never go below a safe
+        minimum intake. Reply with JSON only, no prose and no code fences.
+    """.trimIndent()
+
+    fun dailyPrompt(dayText: String, planText: String, eatenText: String, trainingText: String, profileText: String, note: String): String = buildString {
+        appendLine("## Day")
+        appendLine(dayText)
+        appendLine()
+        appendLine("## Planned targets for that day")
+        appendLine(planText)
+        appendLine()
+        appendLine("## Eaten so far that day")
+        appendLine(eatenText.ifBlank { "Nothing logged yet." })
+        appendLine()
+        appendLine("## Training (that day and the days around it)")
+        appendLine(trainingText.ifBlank { "No training data connected." })
+        appendLine()
+        appendLine("## Profile")
+        appendLine(profileText)
+        if (note.isNotBlank()) {
+            appendLine()
+            appendLine("## My note for this day")
+            appendLine(note.trim())
+        }
+        appendLine()
+        appendLine(
+            """
+            Adjust this day's targets if it is worth it (at most about ±${(MAX_DAILY_CHANGE * 100).toInt()} % on calories;
+            keep them unchanged if the plan already fits). Reply with exactly this JSON shape (numbers only):
+            {"kcal": 2650, "protein_g": 160, "carbs_g": 330, "fat_g": 75, "fiber_g": 32, "reason": "one or two short sentences"}
+            """.trimIndent(),
+        )
+    }
+
+    /** Parses the day's values and caps them to a minor change around [plan]. */
+    fun parseDaily(text: String, plan: Nutrients): DailySuggestion = with(AiJson) {
+        val o = objects(text).lastOrNull { it.numAny("kcal", "calories") != null }
+            ?: throw LlmException("The AI's answer didn't contain the day's targets. Try again.")
+        val kcal = o.numAny("kcal", "calories") ?: throw LlmException("No calories in the AI's answer.")
+        // Checked before capping: an answer like 200 or 9000 is a misunderstanding, not a big change.
+        if (kcal !in MIN_DAY_KCAL..8000.0) throw LlmException("The AI suggested ${kcal.toInt()} kcal for the day, which isn't plausible. Try again.")
+        fun cap(v: Double?, planned: Double, limit: Double, floor: Double = 0.0): Pair<Double, Boolean> {
+            // A value the plan has at 0 stays 0; nothing goes negative.
+            if (v == null || planned <= 0) return planned to false
+            val lo = maxOf(planned * (1 - limit), floor); val hi = maxOf(planned * (1 + limit), lo)
+            return v.coerceIn(lo, hi) to (v < lo || v > hi)
+        }
+        val (k, ck) = cap(kcal, plan.kcal, MAX_DAILY_CHANGE, MIN_DAY_KCAL)
+        // Macros may move a bit more than calories (e.g. carbs up, fat down on a long-run day).
+        val (p, cp) = cap(o.numAny("protein_g", "protein"), plan.protein, MAX_DAILY_MACRO_CHANGE)
+        val (c, cc) = cap(o.numAny("carbs_g", "carbohydrates_g", "carbs"), plan.carbs, MAX_DAILY_MACRO_CHANGE)
+        val (f, cf) = cap(o.numAny("fat_g", "fat"), plan.fat, MAX_DAILY_MACRO_CHANGE)
+        val fiber = plan.fiber?.let { pf -> cap(o.numAny("fiber_g", "fibre_g", "fiber"), pf, MAX_DAILY_MACRO_CHANGE).first }
+        DailySuggestion(k, p, c, f, fiber, o.strAny("reason", "rationale", "notes", "note"), ck || cp || cc || cf)
+    }
+
+    const val MAX_DAILY_CHANGE = 0.20
+    const val MAX_DAILY_MACRO_CHANGE = 0.35
+    const val MIN_DAY_KCAL = 1000.0
+
     /** The explanation without the trailing ```json block (or bare JSON). */
     fun stripTargetBlock(text: String): String {
         val fence = Regex("""```(?:json)?\s*\{[\s\S]*?\}\s*```""", RegexOption.IGNORE_CASE).findAll(text).lastOrNull()
-        val cut = fence?.range?.first ?: text.lastIndexOf('{').takeIf { it >= 0 && text.substring(it).contains("kcal") }
+        val cut = fence?.range?.first ?: AiJson.firstObjectStart(text).takeIf { it >= 0 }
         return (if (cut != null) text.substring(0, cut) else text).trim()
     }
 

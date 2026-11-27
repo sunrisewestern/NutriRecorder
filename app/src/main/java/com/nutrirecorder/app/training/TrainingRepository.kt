@@ -1,6 +1,5 @@
 package com.nutrirecorder.app.training
 
-import android.content.Context
 import com.nutrirecorder.app.health.HealthConnectManager
 import com.nutrirecorder.app.health.SamsungHealthSource
 import com.nutrirecorder.app.profile.AppPrefs
@@ -11,7 +10,6 @@ import java.time.Instant
 
 /** Collects recent training from every source the user switched on, without double counting. */
 class TrainingRepository(
-    private val context: Context,
     private val hc: HealthConnectManager,
     private val samsung: SamsungHealthSource,
     private val prefs: AppPrefs,
@@ -35,14 +33,8 @@ class TrainingRepository(
                 .fold({ SourceResult("Samsung Health", it.size, if (it.isEmpty()) "No workouts (check permission / developer mode)" else null) to it },
                     { SourceResult("Samsung Health", 0, samsungError(it)) to emptyList() })
         }
-        val liftJob = async { if (prefs.useLiftTracker) readCompanion(CompanionApp.LIFT_TRACKER, since) { CompanionParsers.liftTracker(it, since) } else null }
-        val runJob = async {
-            if (prefs.useRunAnalyzer) {
-                readCompanion(CompanionApp.RUN_ANALYZER, since, mapOf("since" to since.toEpochMilli().toString())) { CompanionParsers.runAnalyzer(it, since) }
-            } else null
-        }
 
-        val results = listOfNotNull(hcJob.await(), samsungJob.await(), liftJob.await(), runJob.await())
+        val results = listOfNotNull(hcJob.await(), samsungJob.await())
         val active = hc.activeKcal(since, until, hcGranted)?.takeIf { it > 0 }?.div(days)
         val steps = hc.steps(since, until, hcGranted)?.takeIf { it > 0 }?.toDouble()?.div(days)
         TrainingSummary(
@@ -52,19 +44,6 @@ class TrainingRepository(
             activeKcalPerDay = active,
             stepsPerDay = steps,
         )
-    }
-
-    private suspend fun readCompanion(
-        app: CompanionApp,
-        since: Instant,
-        query: Map<String, String> = emptyMap(),
-        parse: (String) -> List<TrainingSession>,
-    ): Pair<SourceResult, List<TrainingSession>> = when (val s = app.status(context)) {
-        CompanionStatus.NotInstalled -> SourceResult(app.label, 0, "Not installed") to emptyList()
-        CompanionStatus.NoExport -> SourceResult(app.label, 0, "This version doesn't share its data yet") to emptyList()
-        is CompanionStatus.NeedsPermission -> SourceResult(app.label, 0, "Allow access in Profile → Training sources") to emptyList()
-        is CompanionStatus.Ready -> runCatching { parse(app.readJson(context, s.packageName, query)) }
-            .fold({ SourceResult(app.label, it.size) to it }, { SourceResult(app.label, 0, it.message ?: "Read failed") to emptyList() })
     }
 
     private fun samsungError(e: Throwable): String {

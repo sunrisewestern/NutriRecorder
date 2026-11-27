@@ -16,8 +16,6 @@ import com.nutrirecorder.app.health.HealthConnectManager
 import com.nutrirecorder.app.profile.CalculatedTargets
 import com.nutrirecorder.app.profile.Profile
 import com.nutrirecorder.app.profile.TargetCalculator
-import com.nutrirecorder.app.training.CompanionApp
-import com.nutrirecorder.app.training.CompanionStatus
 import com.nutrirecorder.app.training.TrainingSummary
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -39,19 +37,22 @@ sealed class AiTargetsUi {
     data class Error(val message: String) : AiTargetsUi()
 }
 
+sealed class AiWeekdayUi {
+    data object Idle : AiWeekdayUi()
+    data class Loading(val chars: Int = 0) : AiWeekdayUi()
+    data class Result(val suggestion: com.nutrirecorder.app.ai.WeekdaySuggestion, val provider: String) : AiWeekdayUi()
+    data class Error(val message: String) : AiWeekdayUi()
+}
+
 data class SourcesUi(
     val useHealthConnect: Boolean = true,
     val hcAvailable: Boolean = false,
     val hcCanReadExercise: Boolean = false,
     val useSamsung: Boolean = false,
     val samsungInstalled: Boolean = false,
-    val useLiftTracker: Boolean = false,
-    val liftTracker: CompanionStatus = CompanionStatus.NotInstalled,
-    val useRunAnalyzer: Boolean = false,
-    val runAnalyzer: CompanionStatus = CompanionStatus.NotInstalled,
 )
 
-enum class Source { HEALTH_CONNECT, SAMSUNG, LIFT_TRACKER, RUN_ANALYZER }
+enum class Source { HEALTH_CONNECT, SAMSUNG }
 
 class ProfileViewModel(app: Application) : AndroidViewModel(app) {
     private val nutri = app as NutriApp
@@ -60,6 +61,9 @@ class ProfileViewModel(app: Application) : AndroidViewModel(app) {
 
     private val _profile = MutableStateFlow(store.load())
     val profile: StateFlow<Profile> = _profile.asStateFlow()
+
+    /** After a settings restore: reads the restored profile and sources back. */
+    fun reload() { _profile.value = store.load(); refreshSources() }
 
     val calculated: StateFlow<CalculatedTargets?> = _profile.map { TargetCalculator.calculate(it, Year.now().value) }
         .stateIn(viewModelScope, SharingStarted.Eagerly, TargetCalculator.calculate(_profile.value, Year.now().value))
@@ -78,10 +82,50 @@ class ProfileViewModel(app: Application) : AndroidViewModel(app) {
     private val _ai = MutableStateFlow<AiTargetsUi>(AiTargetsUi.Idle)
     val ai: StateFlow<AiTargetsUi> = _ai.asStateFlow()
 
+    private val _weekdayAi = MutableStateFlow<AiWeekdayUi>(AiWeekdayUi.Idle)
+    val weekdayAi: StateFlow<AiWeekdayUi> = _weekdayAi.asStateFlow()
+
     private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val messages: SharedFlow<String> = _messages
 
     init { refreshSources() }
+
+    // ---- Weekday plan ----
+
+    /** Saves the weekday plan from today on (earlier days keep the plan they had). */
+    fun saveWeekdayPlan(plan: com.nutrirecorder.app.data.WeekdayPlan) = viewModelScope.launch {
+        if (nutri.repository.setWeekdayPlan(plan)) _messages.tryEmit(if (plan.isEmpty) "Every day uses the same targets again" else "Weekday plan saved")
+        else _messages.tryEmit("Set your daily targets first")
+        _weekdayAi.value = AiWeekdayUi.Idle
+    }
+
+    private var weekdayJob: kotlinx.coroutines.Job? = null
+
+    /** Asks the AI (Targets job) for weekday differences, e.g. "Sunday is my long run". */
+    fun askWeekdayAi(request: String) {
+        val base = currentTarget() ?: run { _messages.tryEmit("Set your daily targets first"); return }
+        weekdayJob?.cancel()
+        weekdayJob = viewModelScope.launch {
+            _weekdayAi.value = AiWeekdayUi.Loading()
+            val summary = _summary.value ?: runCatching { nutri.training.summary(28) }.getOrNull()?.also { _summary.value = it }
+            val baseText = "${base.kcal.roundToInt()} kcal, protein ${base.protein.roundToInt()} g, carbs ${base.carbs.roundToInt()} g, fat ${base.fat.roundToInt()} g" +
+                (base.fiber?.let { ", fibre ${it.roundToInt()} g" } ?: "")
+            runCatching {
+                val reply = nutri.ai.complete(
+                    AiTask.TARGETS,
+                    NutritionAi.TARGET_SYSTEM,
+                    NutritionAi.weekdayPrompt(profileText(_profile.value), summary?.toText().orEmpty(), baseText, request),
+                ) { chars -> _weekdayAi.value = AiWeekdayUi.Loading(chars) }
+                AiWeekdayUi.Result(NutritionAi.parseWeekdays(reply.text, base.kcal), reply.providerLabel)
+            }.onSuccess { _weekdayAi.value = it }
+                .onFailure { e ->
+                    if (e is kotlinx.coroutines.CancellationException) throw e
+                    _weekdayAi.value = AiWeekdayUi.Error(e.message ?: e.javaClass.simpleName)
+                }
+        }
+    }
+
+    fun dismissWeekdayAi() { weekdayJob?.cancel(); _weekdayAi.value = AiWeekdayUi.Idle }
 
     fun currentTarget(): TargetEntity? = targets.value.targetFor(LocalDate.now().toEpochDay())
 
@@ -120,10 +164,6 @@ class ProfileViewModel(app: Application) : AndroidViewModel(app) {
                 hcCanReadExercise = HealthConnectManager.READ_EXERCISE in granted,
                 useSamsung = prefs.useSamsung,
                 samsungInstalled = nutri.samsung.isInstalled,
-                useLiftTracker = prefs.useLiftTracker,
-                liftTracker = CompanionApp.LIFT_TRACKER.status(getApplication()),
-                useRunAnalyzer = prefs.useRunAnalyzer,
-                runAnalyzer = CompanionApp.RUN_ANALYZER.status(getApplication()),
             )
         }
     }
@@ -132,8 +172,6 @@ class ProfileViewModel(app: Application) : AndroidViewModel(app) {
         when (s) {
             Source.HEALTH_CONNECT -> prefs.useHealthConnect = on
             Source.SAMSUNG -> prefs.useSamsung = on
-            Source.LIFT_TRACKER -> prefs.useLiftTracker = on
-            Source.RUN_ANALYZER -> prefs.useRunAnalyzer = on
         }
         refreshSources()
     }
@@ -164,7 +202,10 @@ class ProfileViewModel(app: Application) : AndroidViewModel(app) {
             val r: BodyReading = runCatching {
                 if (fromSamsung) nutri.samsung.latestBody()
                 else nutri.healthConnect.latestBody(nutri.healthConnect.grantedPermissions())
-            }.getOrElse { _messages.tryEmit("Couldn't read: ${it.message}"); return@launch }
+            }.getOrElse {
+                android.util.Log.w("NutriBody", "importBody(fromSamsung=$fromSamsung) failed", it)
+                _messages.tryEmit("Couldn't read: ${it.message ?: it.javaClass.simpleName}"); return@launch
+            }
             if (r.weightKg == null && r.heightCm == null && r.bodyFatPct == null) {
                 _messages.tryEmit("No body measurements found in ${r.source} (check access)")
                 return@launch

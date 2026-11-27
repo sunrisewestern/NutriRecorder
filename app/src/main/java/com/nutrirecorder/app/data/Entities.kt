@@ -212,6 +212,29 @@ data class TargetEntity(
     /** Why: the calculator's notes or the AI's explanation (markdown). */
     val note: String = "",
     val updatedAt: Long = System.currentTimeMillis(),
+    /** Weekday changes on top of these values ([WeekdayPlan] as JSON); empty = every day the same. */
+    @androidx.room.ColumnInfo(defaultValue = "")
+    val weekdays: String = "",
+) {
+    val weekdayPlan: WeekdayPlan get() = WeekdayPlan.decode(weekdays)
+}
+
+/**
+ * The target for one single day (an AI adjustment or your own change), replacing that day's plan.
+ * Deleting it puts the day back on the plan.
+ */
+@Entity(tableName = "day_targets")
+data class DayTargetEntity(
+    @PrimaryKey val epochDay: Long,
+    val kcal: Double,
+    val protein: Double,
+    val carbs: Double,
+    val fat: Double,
+    val fiber: Double? = null,
+    val source: TargetSource = TargetSource.MANUAL,
+    /** Why (the AI's reason or your note). */
+    val note: String = "",
+    val updatedAt: Long = System.currentTimeMillis(),
 )
 
 /** Totals for one day, as returned by the trends query. */

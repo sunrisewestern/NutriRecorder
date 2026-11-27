@@ -101,11 +101,4 @@ class AppPrefs(context: Context) {
         get() = p.getBoolean("src_samsung", false)
         set(v) = p.edit().putBoolean("src_samsung", v).apply()
 
-    var useLiftTracker: Boolean
-        get() = p.getBoolean("src_lifttracker", false)
-        set(v) = p.edit().putBoolean("src_lifttracker", v).apply()
-
-    var useRunAnalyzer: Boolean
-        get() = p.getBoolean("src_runanalyzer", false)
-        set(v) = p.edit().putBoolean("src_runanalyzer", v).apply()
 }

@@ -44,6 +44,9 @@ data class ProviderForm(
     }
 }
 
+/** Models a saved provider offers, fetched for the per-job model pickers. */
+data class ProviderModels(val loading: Boolean = false, val models: List<String> = emptyList(), val error: String? = null)
+
 sealed class CodexLoginState {
     data object Idle : CodexLoginState()
     data object Requesting : CodexLoginState()
@@ -93,6 +96,15 @@ class SettingsViewModel(app: Application) : AndroidViewModel(app) {
     val codex: StateFlow<CodexLoginState> = _codex.asStateFlow()
     private var codexCredentials: String? = null
     private var codexJob: Job? = null
+
+    /** After a settings restore: reads back everything this screen keeps in memory. */
+    fun reloadFromStorage() {
+        _tasks.value = TaskModels.load(getApplication())
+        _theme.value = ThemeConfig.load(getApplication())
+        _usdaKey.value = prefs.usdaApiKey
+        _providerModels.value = emptyMap()
+        refreshHc()
+    }
 
     init {
         refreshHc()
@@ -153,6 +165,31 @@ class SettingsViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun deleteProvider(p: AiProviderEntity) = viewModelScope.launch { nutri.database.providerDao().delete(p) }
+
+    private val _providerModels = MutableStateFlow<Map<Long, ProviderModels>>(emptyMap())
+    val providerModels: StateFlow<Map<Long, ProviderModels>> = _providerModels.asStateFlow()
+
+    /** Lists the models of saved provider [providerId] (kept for this session; Refresh asks again). */
+    fun fetchProviderModels(providerId: Long) {
+        if (_providerModels.value[providerId]?.loading == true) return
+        _providerModels.value = _providerModels.value + (providerId to ProviderModels(loading = true))
+        viewModelScope.launch {
+            val p = nutri.ai.all().firstOrNull { it.id == providerId }
+            val result = if (p == null) Result.failure(IllegalStateException("Provider not found")) else runCatching { nutri.ai.listModels(p) }
+            _providerModels.value = _providerModels.value + (
+                providerId to result.fold(
+                    { ProviderModels(models = it.distinct().sorted(), error = if (it.isEmpty()) "No models listed; type the model ID." else null) },
+                    { ProviderModels(error = "Couldn't list models: ${it.message ?: it.javaClass.simpleName}") },
+                )
+            )
+        }
+    }
+
+    /** Picks [providerId] for [task] and fetches its models once, so the picker is ready. */
+    fun setTaskProvider(task: AiTask, providerId: Long) {
+        setTask(task, _tasks.value[task].copy(providerId = providerId, model = ""))
+        if (_providerModels.value[providerId]?.models.isNullOrEmpty()) fetchProviderModels(providerId)
+    }
 
     fun fetchModels(form: ProviderForm) = viewModelScope.launch {
         _status.value = "Fetching models…"

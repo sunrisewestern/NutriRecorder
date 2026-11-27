@@ -38,6 +38,15 @@ data class SearchState(
     val submitted: String = "",
 )
 
+/** State of "fill in with AI" in the food and meal editors. */
+sealed class AiHelpState {
+    data object Idle : AiHelpState()
+    data class Loading(val chars: Int = 0) : AiHelpState()
+    data class Error(val message: String) : AiHelpState()
+    data class Food(val suggestion: com.nutrirecorder.app.ai.FoodSuggestion, val providerLabel: String) : AiHelpState()
+    data class Meal(val suggestion: com.nutrirecorder.app.ai.MealSuggestion, val providerLabel: String) : AiHelpState()
+}
+
 /** Result of a barcode lookup. */
 sealed class BarcodeResult {
     data class Found(val food: FoodEntity) : BarcodeResult()
@@ -147,6 +156,46 @@ class FoodsViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun closeDraft() { draftKey = null; mealDraft.clear() }
+
+    // ---- AI help in the editors ----
+
+    private val _aiHelp = MutableStateFlow<AiHelpState>(AiHelpState.Idle)
+    val aiHelp: StateFlow<AiHelpState> = _aiHelp.asStateFlow()
+    private var aiJob: Job? = null
+
+    /** Asks the "Food & meal help" model for a food's values from [description]. */
+    fun askFoodAi(description: String, per100g: Boolean) = runAi {
+        val reply = nutri.ai.complete(
+            com.nutrirecorder.app.ai.AiTask.DESCRIBE,
+            com.nutrirecorder.app.ai.NutritionAi.DESCRIBE_SYSTEM,
+            com.nutrirecorder.app.ai.NutritionAi.foodPrompt(description, per100g),
+        ) { _aiHelp.value = AiHelpState.Loading(it) }
+        AiHelpState.Food(com.nutrirecorder.app.ai.NutritionAi.parseFood(reply.text, per100g), reply.providerLabel)
+    }
+
+    /** Asks for a meal's ingredients from [description]. */
+    fun askMealAi(description: String, servings: Double?) = runAi {
+        val reply = nutri.ai.complete(
+            com.nutrirecorder.app.ai.AiTask.DESCRIBE,
+            com.nutrirecorder.app.ai.NutritionAi.DESCRIBE_SYSTEM,
+            com.nutrirecorder.app.ai.NutritionAi.mealPrompt(description, servings),
+        ) { _aiHelp.value = AiHelpState.Loading(it) }
+        AiHelpState.Meal(com.nutrirecorder.app.ai.NutritionAi.parseMeal(reply.text), reply.providerLabel)
+    }
+
+    private fun runAi(block: suspend () -> AiHelpState) {
+        aiJob?.cancel()
+        aiJob = viewModelScope.launch {
+            _aiHelp.value = AiHelpState.Loading()
+            _aiHelp.value = runCatching { block() }.getOrElse { e ->
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                AiHelpState.Error(e.message ?: e.javaClass.simpleName)
+            }
+        }
+    }
+
+    /** Cancels a running request or clears its result (call after applying it). */
+    fun resetAiHelp() { aiJob?.cancel(); _aiHelp.value = AiHelpState.Idle }
 
     /** A blank custom food, optionally for a scanned barcode nobody knew. */
     fun newFood(barcode: String? = null) = FoodEntity(name = "", source = FoodSource.CUSTOM, sourceId = barcode, nutrients = com.nutrirecorder.app.data.Nutrients())

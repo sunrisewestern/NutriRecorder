@@ -15,6 +15,7 @@ import com.nutrirecorder.app.data.Nutrients
 import com.nutrirecorder.app.data.PortionUnit
 import com.nutrirecorder.app.data.TargetEntity
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -22,6 +23,8 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.map
+import com.nutrirecorder.app.data.resolve
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.time.Instant
@@ -47,6 +50,17 @@ fun MealWithItems.toNewEntry(servings: Double): NewEntry = NewEntry(
     refId = meal.id,
 )
 
+/** State of "adjust this day's targets with AI". */
+sealed class DayAiUi {
+    data object Idle : DayAiUi()
+    data class Loading(val chars: Int = 0) : DayAiUi()
+    data class Result(val suggestion: com.nutrirecorder.app.ai.DailySuggestion, val provider: String) : DayAiUi()
+    data class Error(val message: String) : DayAiUi()
+}
+
+/** A snackbar message; [undo] adds an Undo button for a few seconds. */
+data class DiaryMessage(val text: String, val undo: (() -> Unit)? = null)
+
 @OptIn(ExperimentalCoroutinesApi::class)
 class DiaryViewModel(app: Application) : AndroidViewModel(app) {
     private val nutri = app as NutriApp
@@ -62,6 +76,15 @@ class DiaryViewModel(app: Application) : AndroidViewModel(app) {
     val targets: StateFlow<List<TargetEntity>> = repo.observeTargets()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
+    /** Targets set for single days (AI adjustments or your own), by epoch day. */
+    val dayTargets: StateFlow<Map<Long, com.nutrirecorder.app.data.DayTargetEntity>> = repo.observeDayTargets()
+        .map { list -> list.associateBy { it.epochDay } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
+
+    private val _dayAi = MutableStateFlow<DayAiUi>(DayAiUi.Idle)
+    val dayAi: StateFlow<DayAiUi> = _dayAi.asStateFlow()
+    private var dayAiJob: kotlinx.coroutines.Job? = null
+
     /** Active kcal burned on the selected day (Health Connect), null when unknown. */
     private val _burned = MutableStateFlow<Double?>(null)
     val burned: StateFlow<Double?> = _burned.asStateFlow()
@@ -73,10 +96,31 @@ class DiaryViewModel(app: Application) : AndroidViewModel(app) {
         repo.observeTotals(today.minusDays(n - 1L), today)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
-    private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 4)
-    val messages: SharedFlow<String> = _messages
+    private val _messages = MutableSharedFlow<DiaryMessage>(extraBufferCapacity = 4)
+    val messages: SharedFlow<DiaryMessage> = _messages
+    private fun say(text: String) = _messages.tryEmit(DiaryMessage(text))
 
-    fun setDay(d: LocalDate) { _day.value = d; refreshBurned() }
+    /** Ids of the entries picked in selection mode (long-press an entry). Only on the shown day. */
+    private val _selection = MutableStateFlow<Set<Long>>(emptySet())
+    val selection: StateFlow<Set<Long>> = _selection.asStateFlow()
+
+    fun toggleSelected(id: Long) { _selection.value = _selection.value.let { if (id in it) it - id else it + id } }
+    fun select(ids: Collection<Long>) { _selection.value = _selection.value + ids }
+    fun clearSelection() { _selection.value = emptySet() }
+    private fun selectedEntries(): List<LogEntryEntity> = _selection.value.let { sel -> entries.value.filter { it.id in sel } }
+
+    /** Month shown in the Trends calendar. */
+    private val _calendarMonth = MutableStateFlow(java.time.YearMonth.now())
+    val calendarMonth: StateFlow<java.time.YearMonth> = _calendarMonth.asStateFlow()
+    val calendarTotals: StateFlow<List<DayTotal>> = _calendarMonth.flatMapLatest { m -> repo.observeTotals(m.atDay(1), m.atEndOfMonth()) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    fun shiftCalendarMonth(by: Long) {
+        val next = _calendarMonth.value.plusMonths(by)
+        if (next <= java.time.YearMonth.now()) _calendarMonth.value = next
+    }
+
+    fun setDay(d: LocalDate) { _day.value = d; clearSelection(); refreshBurned() }
     fun shiftDay(by: Long) = setDay(_day.value.plusDays(by))
     fun setTrendDays(n: Int) { _trendDays.value = n }
 
@@ -96,35 +140,159 @@ class DiaryViewModel(app: Application) : AndroidViewModel(app) {
     fun logFood(food: FoodEntity, amount: Double, unit: PortionUnit, slot: MealSlot) = viewModelScope.launch {
         val stored = repo.remember(food)
         repo.log(_day.value, slot, listOf(stored.toNewEntry(amount, unit)))
-        _messages.tryEmit("Added ${food.name} to ${slot.label}")
+        say("Added ${food.name} to ${slot.label}")
     }
 
     fun logMeal(meal: MealWithItems, servings: Double, slot: MealSlot) = log(slot, listOf(meal.toNewEntry(servings)))
 
     private fun log(slot: MealSlot, items: List<NewEntry>) = viewModelScope.launch {
         repo.log(_day.value, slot, items)
-        _messages.tryEmit(if (items.size == 1) "Added ${items[0].name} to ${slot.label}" else "Added ${items.size} items to ${slot.label}")
+        say(if (items.size == 1) "Added ${items[0].name} to ${slot.label}" else "Added ${items.size} items to ${slot.label}")
     }
 
     fun update(entry: LogEntryEntity) = viewModelScope.launch { repo.update(entry) }
 
-    fun delete(entry: LogEntryEntity) = viewModelScope.launch {
-        repo.delete(entry)
-        _messages.tryEmit("Deleted ${entry.name}")
+    fun delete(entry: LogEntryEntity) = deleteEntries(listOf(entry))
+
+    fun deleteSelected() { deleteEntries(selectedEntries()); clearSelection() }
+
+    /** Deletes entries with a short undo; their photos are removed only once the undo has expired. */
+    fun deleteEntries(list: List<LogEntryEntity>) = viewModelScope.launch {
+        val removed = repo.deleteAll(list)
+        if (removed.isEmpty()) return@launch
+        val purge = viewModelScope.launch { delay(UNDO_WINDOW_MS); repo.purgePhotos(removed) }
+        offerUndo(if (removed.size == 1) "Deleted ${removed[0].name}" else "Deleted ${removed.size} items") {
+            purge.cancel()
+            repo.restore(removed)
+        }
+    }
+
+    /** Moves the selected entries to [day] / [slot] (null keeps each entry's meal). */
+    fun moveSelected(day: LocalDate, slot: MealSlot?) {
+        val list = selectedEntries()
+        clearSelection()
+        viewModelScope.launch {
+            val before = repo.move(list, day, slot)
+            if (before.isEmpty()) { say("Nothing to move: already there"); return@launch }
+            offerUndo("Moved ${countLabel(before.size)} to ${placeLabel(day, slot)}") { repo.restorePlacement(before) }
+        }
+    }
+
+    /** Copies the selected entries to [day] / [slot] (null keeps each entry's meal). */
+    fun copySelected(day: LocalDate, slot: MealSlot?) {
+        val list = selectedEntries()
+        clearSelection()
+        copyEntries(list, day, slot)
+    }
+
+    /** Copies entries (from any day) to [day] / [slot] as new entries, with an undo. */
+    fun copyEntries(list: List<LogEntryEntity>, day: LocalDate, slot: MealSlot?) = viewModelScope.launch {
+        if (list.isEmpty()) return@launch
+        val ids = repo.copy(list, day, slot)
+        offerUndo("Copied ${countLabel(ids.size)} to ${placeLabel(day, slot)}") { repo.deleteAll(repo.entriesByIds(ids)) }
+    }
+
+    fun saveSelectedAsMeal(name: String) {
+        val list = selectedEntries()
+        clearSelection()
+        viewModelScope.launch {
+            if (list.isEmpty()) return@launch
+            repo.saveEntriesAsMeal(name, list)
+            say("Saved \"${name.ifBlank { "My meal" }}\" to My meals")
+        }
     }
 
     fun saveSlotAsMeal(slot: MealSlot, name: String) = viewModelScope.launch {
         val list = entries.value.filter { it.slot == slot }
         if (list.isEmpty()) return@launch
         repo.saveEntriesAsMeal(name, list)
-        _messages.tryEmit("Saved \"${name.ifBlank { "My meal" }}\" to My meals")
+        say("Saved \"${name.ifBlank { "My meal" }}\" to My meals")
     }
 
     /** Copies one slot of the shown day to today (e.g. "same breakfast as yesterday"). */
-    fun copySlotToToday(slot: MealSlot) = viewModelScope.launch {
-        val list = entries.value.filter { it.slot == slot }
-        if (list.isEmpty()) return@launch
-        repo.copy(list, LocalDate.now(), slot)
-        _messages.tryEmit("Copied ${list.size} item(s) to today's ${slot.label.lowercase()}")
+    fun copySlotToToday(slot: MealSlot) = copyEntries(entries.value.filter { it.slot == slot }, LocalDate.now(), slot)
+
+    /** Everything logged on [day], for picking what to copy from another day. */
+    suspend fun entriesOn(day: LocalDate): List<LogEntryEntity> = repo.entriesBetween(day, day)
+
+    // ---- This day's targets ----
+
+    /** Asks the "Daily adjustment" model for a minor change to the shown day's targets. */
+    fun askDayAi(note: String) {
+        val day = _day.value
+        val planned = targets.value.resolve(day)?.planned(day) ?: run { say("Set your daily targets in Profile first"); return }
+        dayAiJob?.cancel()
+        dayAiJob = viewModelScope.launch {
+            _dayAi.value = DayAiUi.Loading()
+            val eaten = Nutrients.sum(entries.value.map { it.nutrients })
+            val training = runCatching { nutri.training.summary(10) }.getOrNull()?.toText().orEmpty()
+            val burnedText = _burned.value?.let { "\nActive energy burned that day so far (Health Connect): ${it.toInt()} kcal." }.orEmpty()
+            val tomorrow = targets.value.resolve(day.plusDays(1))
+            val dayText = buildString {
+                append(day.format(java.time.format.DateTimeFormatter.ofPattern("EEEE d MMMM yyyy")))
+                append(if (day == LocalDate.now()) " (today, it is ${java.time.LocalTime.now().withSecond(0).withNano(0)} now)" else "")
+                tomorrow?.label(day.plusDays(1))?.let { append(".\nThe next day: $it") }
+            }
+            val planText = "${planned.kcal.toInt()} kcal, protein ${planned.protein.toInt()} g, carbs ${planned.carbs.toInt()} g, fat ${planned.fat.toInt()} g" +
+                (planned.fiber?.let { ", fibre ${it.toInt()} g" } ?: "") + (planned.label(day)?.let { " ($it)" } ?: "")
+            val eatenText = if (entries.value.isEmpty()) "" else
+                "${eaten.kcal.toInt()} kcal, protein ${eaten.protein.toInt()} g, carbs ${eaten.carbs.toInt()} g, fat ${eaten.fat.toInt()} g (${entries.value.size} entries)"
+            runCatching {
+                val reply = nutri.ai.complete(
+                    com.nutrirecorder.app.ai.AiTask.DAILY,
+                    com.nutrirecorder.app.ai.NutritionAi.DAILY_SYSTEM,
+                    com.nutrirecorder.app.ai.NutritionAi.dailyPrompt(dayText, planText, eatenText, training + burnedText, ProfileViewModel.profileText(nutri.profileStore.load()), note),
+                ) { _dayAi.value = DayAiUi.Loading(it) }
+                val plan = Nutrients(planned.kcal, planned.protein, planned.carbs, planned.fat, planned.fiber)
+                DayAiUi.Result(com.nutrirecorder.app.ai.NutritionAi.parseDaily(reply.text, plan), reply.providerLabel)
+            }.onSuccess { _dayAi.value = it }
+                .onFailure { e ->
+                    if (e is kotlinx.coroutines.CancellationException) throw e
+                    _dayAi.value = DayAiUi.Error(e.message ?: e.javaClass.simpleName)
+                }
+        }
+    }
+
+    fun dismissDayAi() { dayAiJob?.cancel(); _dayAi.value = DayAiUi.Idle }
+
+    /** Sets the shown day's own targets (from the AI or typed in). */
+    fun setDayTarget(kcal: Double, protein: Double, carbs: Double, fat: Double, fiber: Double?, source: com.nutrirecorder.app.data.TargetSource, note: String) {
+        val day = _day.value
+        viewModelScope.launch {
+            repo.setDayTarget(com.nutrirecorder.app.data.DayTargetEntity(day.toEpochDay(), kcal, protein, carbs, fat, fiber, source, note))
+            _dayAi.value = DayAiUi.Idle
+            say("Targets changed for ${dayTitle(day, LocalDate.now()).lowercase()} only")
+        }
+    }
+
+    /** Puts the shown day back on the plan. */
+    fun clearDayTarget() {
+        val day = _day.value
+        viewModelScope.launch { repo.clearDayTarget(day); say("Back to the plan for ${dayTitle(day, LocalDate.now()).lowercase()}") }
+    }
+
+    /** Undo runs only once, and only while its snackbar is showing (see AppRoot). */
+    private fun offerUndo(text: String, undo: suspend () -> Unit) {
+        var used = false
+        _messages.tryEmit(
+            DiaryMessage(text) {
+                if (!used) {
+                    used = true
+                    viewModelScope.launch { undo(); say("Undone") }
+                }
+            },
+        )
+    }
+
+    private fun countLabel(n: Int) = if (n == 1) "1 item" else "$n items"
+
+    private fun placeLabel(day: LocalDate, slot: MealSlot?): String {
+        val d = dayTitle(day, LocalDate.now()).let { if (it == "Today" || it == "Yesterday" || it == "Tomorrow") it.lowercase() else it }
+        return if (slot == null) d else "$d, ${slot.label.lowercase()}"
+    }
+
+    companion object {
+        /** A little longer than the snackbar is shown, so an Undo tapped at the last moment still finds the photos. */
+        const val UNDO_WINDOW_MS = 15_000L
     }
 }

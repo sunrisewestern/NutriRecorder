@@ -1,6 +1,11 @@
 package com.nutrirecorder.app.ui
 
 import android.graphics.BitmapFactory
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -22,23 +27,29 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDatePickerState
@@ -64,7 +75,7 @@ import com.nutrirecorder.app.data.MealSlot
 import com.nutrirecorder.app.data.Nutrients
 import com.nutrirecorder.app.data.TargetEntity
 import com.nutrirecorder.app.data.fmtKcal
-import com.nutrirecorder.app.data.targetFor
+import com.nutrirecorder.app.data.resolve
 import com.nutrirecorder.app.ui.theme.CarbsColor
 import com.nutrirecorder.app.ui.theme.FatColor
 import com.nutrirecorder.app.ui.theme.FiberColor
@@ -89,6 +100,8 @@ data class TodayState(
     val entries: List<LogEntryEntity>,
     val target: TargetEntity?,
     val burned: Double?,
+    /** Why the day's target differs from the base ("Sunday plan: +600 kcal", "Adjusted by AI"). */
+    val targetNote: String? = null,
 ) {
     val total: Nutrients get() = Nutrients.sum(entries.map { it.nutrients })
 }
@@ -99,22 +112,82 @@ fun TodayScreen(vm: DiaryViewModel, onAdd: (MealSlot, AddMode) -> Unit) {
     val entries by vm.entries.collectAsStateWithLifecycle()
     val targets by vm.targets.collectAsStateWithLifecycle()
     val burned by vm.burned.collectAsStateWithLifecycle()
+    val dayTargets by vm.dayTargets.collectAsStateWithLifecycle()
+    val dayAi by vm.dayAi.collectAsStateWithLifecycle()
     LaunchedEffect(Unit) { vm.refreshBurned() }
+    val resolved = targets.resolve(day, dayTargets)
+    var adjusting by remember { mutableStateOf(false) }
 
     var addFor by remember { mutableStateOf<MealSlot?>(null) }
     var quickFor by remember { mutableStateOf<MealSlot?>(null) }
     var editing by remember { mutableStateOf<LogEntryEntity?>(null) }
     var saveMealFor by remember { mutableStateOf<MealSlot?>(null) }
+    val selection by vm.selection.collectAsStateWithLifecycle()
+    var placing by remember { mutableStateOf<PlaceAction?>(null) }
+    var namingSelection by remember { mutableStateOf(false) }
+    var copyFromFor by remember { mutableStateOf<MealSlot?>(null) }
+    BackHandler(enabled = selection.isNotEmpty()) { vm.clearSelection() }
 
     TodayContent(
-        state = TodayState(day, LocalDate.now(), entries, targets.targetFor(day.toEpochDay()), burned),
+        state = TodayState(day, LocalDate.now(), entries, resolved?.asEntity(), burned, resolved?.label(day)),
         onShiftDay = vm::shiftDay,
         onPickDay = vm::setDay,
         onAdd = { addFor = it },
         onEdit = { editing = it },
         onSaveSlotAsMeal = { saveMealFor = it },
         onCopySlotToToday = vm::copySlotToToday,
+        selection = selection,
+        selectionActions = SelectionActions(
+            toggle = { vm.toggleSelected(it.id) },
+            selectAll = { vm.select(entries.map { it.id }) },
+            clear = vm::clearSelection,
+            copy = { placing = PlaceAction.COPY },
+            move = { placing = PlaceAction.MOVE },
+            saveAsMeal = { namingSelection = true },
+            delete = vm::deleteSelected,
+        ),
+        onSelectSlot = { slot -> vm.select(entries.filter { it.slot == slot }.map { it.id }) },
+        onCopyFromDay = { copyFromFor = it },
+        onAdjustTarget = if (resolved != null) ({ adjusting = true }) else null,
     )
+    if (adjusting && resolved != null) {
+        DayTargetDialog(
+            day = day,
+            current = resolved,
+            ai = dayAi,
+            onAskAi = vm::askDayAi,
+            onSet = { k, p, c, f, fib, src, note -> vm.setDayTarget(k, p, c, f, fib, src, note); adjusting = false },
+            onBackToPlan = { vm.clearDayTarget(); adjusting = false },
+            onDismiss = { vm.dismissDayAi(); adjusting = false },
+        )
+    }
+    placing?.let { action ->
+        PlaceDialog(
+            title = "${action.label} ${if (selection.size == 1) "1 item" else "${selection.size} items"} to…",
+            confirm = action.label,
+            today = LocalDate.now(),
+            onDismiss = { placing = null },
+        ) { d, s ->
+            placing = null
+            if (action == PlaceAction.COPY) vm.copySelected(d, s) else vm.moveSelected(d, s)
+        }
+    }
+    if (namingSelection) {
+        NameDialog(
+            title = "Save ${selection.size} item(s) as a meal",
+            initial = entries.firstOrNull { it.id in selection }?.slot?.let { "${it.label} ${day.format(DateTimeFormatter.ofPattern("d MMM"))}" }.orEmpty(),
+            confirm = "Save",
+            onDismiss = { namingSelection = false },
+        ) { vm.saveSelectedAsMeal(it); namingSelection = false }
+    }
+    copyFromFor?.let { slot ->
+        CopyFromDayDialog(
+            targetDay = day,
+            targetSlot = slot,
+            load = vm::entriesOn,
+            onDismiss = { copyFromFor = null },
+        ) { list -> vm.copyEntries(list, day, slot); copyFromFor = null }
+    }
 
     addFor?.let { slot ->
         AddSheet(
@@ -151,10 +224,18 @@ fun TodayContent(
     onEdit: (LogEntryEntity) -> Unit,
     onSaveSlotAsMeal: (MealSlot) -> Unit,
     onCopySlotToToday: (MealSlot) -> Unit,
+    selection: Set<Long> = emptySet(),
+    selectionActions: SelectionActions = SelectionActions(),
+    onSelectSlot: (MealSlot) -> Unit = {},
+    onCopyFromDay: (MealSlot) -> Unit = {},
+    onAdjustTarget: (() -> Unit)? = null,
 ) {
     var picking by remember { mutableStateOf(false) }
+    val selecting = selection.isNotEmpty()
+    Column(Modifier.fillMaxSize()) {
+    if (selecting) SelectionBar(selection.size, state.entries.size, selectionActions)
     LazyColumn(
-        Modifier.fillMaxSize().testTag("today_list"),
+        Modifier.fillMaxWidth().weight(1f).testTag("today_list"),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -168,7 +249,7 @@ fun TodayContent(
                 IconButton(onClick = { onShiftDay(1) }) { Icon(Icons.Filled.KeyboardArrowRight, "Next day") }
             }
         }
-        item { SummaryCard(state) }
+        item { SummaryCard(state, onAdjustTarget) }
         MealSlot.entries.forEach { slot ->
             val list = state.entries.filter { it.slot == slot }
             item(key = "slot_${slot.name}") {
@@ -177,13 +258,18 @@ fun TodayContent(
                     entries = list,
                     canCopyToToday = state.day != state.today,
                     onAdd = { onAdd(slot) },
-                    onEdit = onEdit,
+                    onEdit = { e -> if (selecting) selectionActions.toggle(e) else onEdit(e) },
                     onSaveAsMeal = { onSaveSlotAsMeal(slot) },
                     onCopyToToday = { onCopySlotToToday(slot) },
+                    selection = selection,
+                    onLongPress = selectionActions.toggle,
+                    onSelectAll = { onSelectSlot(slot) },
+                    onCopyFromDay = { onCopyFromDay(slot) },
                 )
             }
         }
         item { Spacer(Modifier.height(72.dp)) }
+    }
     }
     if (picking) {
         val pickerState = rememberDatePickerState(initialSelectedDateMillis = state.day.atStartOfDay().toInstant(ZoneOffset.UTC).toEpochMilli())
@@ -208,10 +294,14 @@ fun dayTitle(day: LocalDate, today: LocalDate): String = when (day) {
 }
 
 @Composable
-private fun SummaryCard(state: TodayState) {
+private fun SummaryCard(state: TodayState, onAdjust: (() -> Unit)?) {
     val t = state.target
     val total = state.total
-    SectionCard(title = "Summary", subtitle = if (t == null) "Set targets in Profile to track progress" else null) {
+    SectionCard(
+        title = "Summary",
+        subtitle = if (t == null) "Set targets in Profile to track progress" else state.targetNote,
+        trailing = onAdjust?.let { { TextButton(onClick = it, modifier = Modifier.testTag("adjust_day_target")) { Text("Adjust") } } },
+    ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
             CalorieRing(total.kcal, t?.kcal)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -241,6 +331,10 @@ private fun SlotCard(
     onEdit: (LogEntryEntity) -> Unit,
     onSaveAsMeal: () -> Unit,
     onCopyToToday: () -> Unit,
+    selection: Set<Long> = emptySet(),
+    onLongPress: (LogEntryEntity) -> Unit = {},
+    onSelectAll: () -> Unit = {},
+    onCopyFromDay: () -> Unit = {},
 ) {
     val sum = Nutrients.sum(entries.map { it.nutrients })
     var menu by remember { mutableStateOf(false) }
@@ -251,13 +345,15 @@ private fun SlotCard(
         trailing = {
             Row {
                 IconButton(onClick = onAdd, modifier = Modifier.testTag("add_${slot.name}")) { Icon(Icons.Filled.Add, "Add to ${slot.label}") }
-                if (entries.isNotEmpty()) {
-                    Box {
-                        IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, "${slot.label} options") }
-                        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                Box {
+                    IconButton(onClick = { menu = true }, modifier = Modifier.testTag("slot_menu_${slot.name}")) { Icon(Icons.Filled.MoreVert, "${slot.label} options") }
+                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                        if (entries.isNotEmpty()) {
+                            DropdownMenuItem(text = { Text("Select items") }, onClick = { menu = false; onSelectAll() }, modifier = Modifier.testTag("menu_select"))
                             DropdownMenuItem(text = { Text("Save as meal") }, onClick = { menu = false; onSaveAsMeal() })
                             if (canCopyToToday) DropdownMenuItem(text = { Text("Copy to today") }, onClick = { menu = false; onCopyToToday() })
                         }
+                        DropdownMenuItem(text = { Text("Copy from another day…") }, onClick = { menu = false; onCopyFromDay() }, modifier = Modifier.testTag("menu_copy_from"))
                     }
                 }
             }
@@ -268,19 +364,24 @@ private fun SlotCard(
         } else {
             entries.forEachIndexed { i, e ->
                 if (i > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-                EntryRow(e, onClick = { onEdit(e) })
+                EntryRow(e, selecting = selection.isNotEmpty(), selected = e.id in selection, onClick = { onEdit(e) }, onLongClick = { onLongPress(e) })
             }
             MacroLine(sum, Modifier.padding(top = 4.dp))
         }
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun EntryRow(e: LogEntryEntity, onClick: () -> Unit) {
+private fun EntryRow(e: LogEntryEntity, selecting: Boolean, selected: Boolean, onClick: () -> Unit, onLongClick: () -> Unit) {
     Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable(onClick = onClick).padding(vertical = 6.dp).testTag("entry_${e.id}"),
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
+            .background(if (selected) MaterialTheme.colorScheme.secondaryContainer else androidx.compose.ui.graphics.Color.Transparent)
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick, onLongClickLabel = "Select")
+            .padding(vertical = 6.dp).testTag("entry_${e.id}"),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        if (selecting) Checkbox(checked = selected, onCheckedChange = { onClick() }, modifier = Modifier.testTag("entry_check_${e.id}"))
         e.photoPath?.let { PhotoThumb(it, Modifier.size(40.dp)); Spacer(Modifier.width(10.dp)) }
         Column(Modifier.weight(1f)) {
             Text(e.name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -364,7 +465,6 @@ fun EntryEditDialog(entry: LogEntryEntity, onDismiss: () -> Unit, onSave: (LogEn
     var f by remember(entry.id) { mutableStateOf(entry.nutrients.fat.toField()) }
     var fiber by remember(entry.id) { mutableStateOf(entry.nutrients.fiber.toField()) }
     var slot by remember(entry.id) { mutableStateOf(entry.slot) }
-    var confirmDelete by remember { mutableStateOf(false) }
     // Sugar and sodium aren't shown; they follow the scale chips.
     var scaled by remember(entry.id) { mutableStateOf(1.0) }
     val macroKcal = (p.toAmount() ?: 0.0) * 4 + (c.toAmount() ?: 0.0) * 4 + (f.toAmount() ?: 0.0) * 9
@@ -426,20 +526,11 @@ fun EntryEditDialog(entry: LogEntryEntity, onDismiss: () -> Unit, onSave: (LogEn
         },
         dismissButton = {
             Row {
-                TextButton(onClick = { confirmDelete = true }, modifier = Modifier.testTag("edit_delete")) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+                TextButton(onClick = onDelete, modifier = Modifier.testTag("edit_delete")) { Text("Delete", color = MaterialTheme.colorScheme.error) }
                 TextButton(onClick = onDismiss) { Text("Cancel") }
             }
         },
     )
-    if (confirmDelete) {
-        AlertDialog(
-            onDismissRequest = { confirmDelete = false },
-            title = { Text("Delete ${entry.name}?") },
-            text = { Text("It is also removed from Health Connect if it was synced.") },
-            confirmButton = { TextButton(onClick = { confirmDelete = false; onDelete() }, modifier = Modifier.testTag("confirm_delete")) { Text("Delete") } },
-            dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancel") } },
-        )
-    }
 }
 
 @Composable
@@ -453,3 +544,267 @@ fun NameDialog(title: String, initial: String, confirm: String, onDismiss: () ->
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
 }
+
+enum class PlaceAction(val label: String) { COPY("Copy"), MOVE("Move") }
+
+/** What the selection bar does; defaults do nothing so previews and tests can leave them out. */
+class SelectionActions(
+    val toggle: (LogEntryEntity) -> Unit = {},
+    val selectAll: () -> Unit = {},
+    val clear: () -> Unit = {},
+    val copy: () -> Unit = {},
+    val move: () -> Unit = {},
+    val saveAsMeal: () -> Unit = {},
+    val delete: () -> Unit = {},
+)
+
+@Composable
+private fun SelectionBar(count: Int, total: Int, a: SelectionActions) {
+    Surface(color = MaterialTheme.colorScheme.secondaryContainer, modifier = Modifier.fillMaxWidth().testTag("selection_bar")) {
+        Column(Modifier.padding(horizontal = 4.dp, vertical = 2.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = a.clear, modifier = Modifier.testTag("sel_clear")) { Icon(Icons.Filled.Close, "Cancel selection") }
+                Text("$count selected", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f).testTag("selection_count"))
+                if (count < total) TextButton(onClick = a.selectAll, modifier = Modifier.testTag("sel_all")) { Text("Select all") }
+            }
+            val pad = PaddingValues(horizontal = 8.dp)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                TextButton(onClick = a.copy, contentPadding = pad, modifier = Modifier.testTag("sel_copy")) { Text("Copy to…") }
+                TextButton(onClick = a.move, contentPadding = pad, modifier = Modifier.testTag("sel_move")) { Text("Move to…") }
+                TextButton(onClick = a.saveAsMeal, contentPadding = pad, modifier = Modifier.testTag("sel_meal")) { Text("Save meal") }
+                TextButton(onClick = a.delete, contentPadding = pad, modifier = Modifier.testTag("sel_delete")) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+            }
+        }
+    }
+}
+
+/** Picks a day and meal to copy or move entries to. A null meal keeps each entry's own meal. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun PlaceDialog(title: String, confirm: String, today: LocalDate, onDismiss: () -> Unit, onConfirm: (LocalDate, MealSlot?) -> Unit) {
+    var day by remember { mutableStateOf(today) }
+    var slot by remember { mutableStateOf<MealSlot?>(null) }
+    var picking by remember { mutableStateOf(false) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Day", style = MaterialTheme.typography.labelLarge)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(today.minusDays(1), today, today.plusDays(1)).forEach { d ->
+                        FilterChip(selected = day == d, onClick = { day = d }, label = { Text(dayTitle(d, today)) }, modifier = Modifier.testTag("place_day_${d.toEpochDay() - today.toEpochDay()}"))
+                    }
+                }
+                OutlinedButton(onClick = { picking = true }, modifier = Modifier.fillMaxWidth().testTag("place_pick_date")) {
+                    Text(day.format(DateTimeFormatter.ofPattern("EEE d MMM yyyy")))
+                }
+                Text("Meal", style = MaterialTheme.typography.labelLarge)
+                FilterChip(selected = slot == null, onClick = { slot = null }, label = { Text("Same meal as now") }, modifier = Modifier.testTag("place_same_slot"))
+                MealSlot.entries.chunked(2).forEach { row ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        row.forEach { s ->
+                            FilterChip(selected = slot == s, onClick = { slot = s }, label = { Text(s.label) }, modifier = Modifier.width(120.dp).testTag("place_slot_${s.name}"))
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = { onConfirm(day, slot) }, modifier = Modifier.testTag("place_confirm")) { Text(confirm) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+    if (picking) {
+        val pickerState = rememberDatePickerState(initialSelectedDateMillis = day.atStartOfDay().toInstant(ZoneOffset.UTC).toEpochMilli())
+        DatePickerDialog(
+            onDismissRequest = { picking = false },
+            confirmButton = {
+                TextButton(onClick = {
+                    pickerState.selectedDateMillis?.let { day = Instant.ofEpochMilli(it).atZone(ZoneOffset.UTC).toLocalDate() }
+                    picking = false
+                }) { Text("OK") }
+            },
+            dismissButton = { TextButton(onClick = { picking = false }) { Text("Cancel") } },
+        ) { DatePicker(state = pickerState) }
+    }
+}
+
+/**
+ * Browses another day and copies the ticked entries into [targetSlot] of [targetDay]. Starts on
+ * the day before, with the same meal ticked ("same breakfast as yesterday").
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun CopyFromDayDialog(
+    targetDay: LocalDate,
+    targetSlot: MealSlot,
+    load: suspend (LocalDate) -> List<LogEntryEntity>,
+    onDismiss: () -> Unit,
+    onCopy: (List<LogEntryEntity>) -> Unit,
+) {
+    var source by remember { mutableStateOf(targetDay.minusDays(1)) }
+    var list by remember { mutableStateOf<List<LogEntryEntity>?>(null) }
+    var picked by remember { mutableStateOf<Set<Long>>(emptySet()) }
+    var picking by remember { mutableStateOf(false) }
+    LaunchedEffect(source) {
+        list = null
+        val l = load(source)
+        list = l
+        picked = l.filter { it.slot == targetSlot }.map { it.id }.toSet()
+    }
+    val chosen = list.orEmpty().filter { it.id in picked }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Copy into ${targetSlot.label.lowercase()}") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = { source = source.minusDays(1) }, modifier = Modifier.testTag("copy_from_prev")) { Icon(Icons.Filled.KeyboardArrowLeft, "Earlier day") }
+                    TextButton(onClick = { picking = true }, modifier = Modifier.weight(1f).testTag("copy_from_day")) {
+                        Text(source.format(DateTimeFormatter.ofPattern("EEE d MMM yyyy")))
+                    }
+                    IconButton(onClick = { source = source.plusDays(1) }) { Icon(Icons.Filled.KeyboardArrowRight, "Later day") }
+                }
+                val l = list
+                Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
+                    when {
+                        l == null -> Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+                        l.isEmpty() -> EmptyHint("Nothing logged that day")
+                        else -> MealSlot.entries.forEach { slot ->
+                            val inSlot = l.filter { it.slot == slot }
+                            if (inSlot.isEmpty()) return@forEach
+                            val allOn = inSlot.all { it.id in picked }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(slot.label, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+                                TextButton(onClick = { picked = if (allOn) picked - inSlot.map { it.id }.toSet() else picked + inSlot.map { it.id } }) {
+                                    Text(if (allOn) "None" else "All")
+                                }
+                            }
+                            inSlot.forEach { e ->
+                                Row(
+                                    Modifier.fillMaxWidth().clickable { picked = if (e.id in picked) picked - e.id else picked + e.id }.testTag("copy_from_entry_${e.id}"),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Checkbox(checked = e.id in picked, onCheckedChange = null)
+                                    Column(Modifier.weight(1f)) {
+                                        Text(e.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        if (e.amountLabel.isNotBlank()) Text(e.amountLabel, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    Text("${fmtKcal(e.nutrients.kcal)} kcal", style = MaterialTheme.typography.bodySmall)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onCopy(chosen) }, enabled = chosen.isNotEmpty(), modifier = Modifier.testTag("copy_from_confirm")) {
+                Text(if (chosen.isEmpty()) "Copy" else "Copy ${chosen.size}")
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+    if (picking) {
+        val pickerState = rememberDatePickerState(initialSelectedDateMillis = source.atStartOfDay().toInstant(ZoneOffset.UTC).toEpochMilli())
+        DatePickerDialog(
+            onDismissRequest = { picking = false },
+            confirmButton = {
+                TextButton(onClick = {
+                    pickerState.selectedDateMillis?.let { source = Instant.ofEpochMilli(it).atZone(ZoneOffset.UTC).toLocalDate() }
+                    picking = false
+                }) { Text("OK") }
+            },
+            dismissButton = { TextButton(onClick = { picking = false }) { Text("Cancel") } },
+        ) { DatePicker(state = pickerState) }
+    }
+}
+
+/**
+ * This day's targets: the plan (base + weekday), a minor AI adjustment for what the day holds, or
+ * your own numbers. Only this day changes.
+ */
+@Composable
+fun DayTargetDialog(
+    day: LocalDate,
+    current: com.nutrirecorder.app.data.ResolvedTarget,
+    ai: DayAiUi,
+    onAskAi: (String) -> Unit,
+    onSet: (Double, Double, Double, Double, Double?, com.nutrirecorder.app.data.TargetSource, String) -> Unit,
+    onBackToPlan: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val planned = current.planned(day)
+    var note by rememberSaveable { mutableStateOf("") }
+    var manual by remember { mutableStateOf(false) }
+    var kcal by remember { mutableStateOf(current.kcal.toField0()) }
+    var p by remember { mutableStateOf(current.protein.toField0()) }
+    var c by remember { mutableStateOf(current.carbs.toField0()) }
+    var f by remember { mutableStateOf(current.fat.toField0()) }
+    fun line(k: Double, pr: Double, cb: Double, ft: Double) = "${fmtKcal(k)} kcal · P ${pr.toInt()} · C ${cb.toInt()} · F ${ft.toInt()} g"
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Targets for ${dayTitle(day, LocalDate.now()).lowercase()}") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Plan: " + line(planned.kcal, planned.protein, planned.carbs, planned.fat) + (planned.label(day)?.let { "\n$it" } ?: ""), style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("day_plan"))
+                if (current.basis == com.nutrirecorder.app.data.TargetBasis.DAY) {
+                    Text("Now: " + line(current.kcal, current.protein, current.carbs, current.fat), fontWeight = FontWeight.SemiBold, modifier = Modifier.testTag("day_current"))
+                    current.dayTarget?.note?.takeIf { it.isNotBlank() }?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                }
+                HorizontalDivider()
+                if (manual) {
+                    NumberField("Calories", kcal, { kcal = it }, Modifier.fillMaxWidth(), "kcal", testTag = "day_kcal")
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        NumberField("Protein", p, { p = it }, Modifier.weight(1f), "g")
+                        NumberField("Carbs", c, { c = it }, Modifier.weight(1f), "g")
+                        NumberField("Fat", f, { f = it }, Modifier.weight(1f), "g")
+                    }
+                } else when (ai) {
+                    is DayAiUi.Loading -> {
+                        androidx.compose.material3.LinearProgressIndicator(Modifier.fillMaxWidth())
+                        Text(if (ai.chars == 0) "Thinking…" else "Writing… (${ai.chars} characters)", style = MaterialTheme.typography.bodySmall)
+                    }
+                    is DayAiUi.Result -> {
+                        val s = ai.suggestion
+                        Text(ai.provider, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(line(s.kcal, s.protein, s.carbs, s.fat), fontWeight = FontWeight.Bold, modifier = Modifier.testTag("day_ai_values"))
+                        Text("${com.nutrirecorder.app.data.DayAdjust.signed(s.kcal - planned.kcal)} kcal compared with the plan", style = MaterialTheme.typography.bodySmall)
+                        if (s.reason.isNotBlank()) Text(s.reason, style = MaterialTheme.typography.bodyMedium)
+                        if (s.capped) Text("Limited to a minor change (±${(com.nutrirecorder.app.ai.NutritionAi.MAX_DAILY_CHANGE * 100).toInt()} % calories).", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary)
+                    }
+                    else -> {
+                        Text("Let your AI fine-tune this day for its training and plans. It sees the plan, what you've eaten, your recent training and the next day's plan.", style = MaterialTheme.typography.bodySmall)
+                        OutlinedTextField(note, { note = it }, placeholder = { Text("e.g. ran 28 km this morning, or rest day") }, modifier = Modifier.fillMaxWidth().testTag("day_ai_note"))
+                        if (ai is DayAiUi.Error) Text(ai.message, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("day_ai_error"))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(onClick = { onAskAi(note) }, modifier = Modifier.testTag("day_ai_ask")) { Text("Ask AI") }
+                            TextButton(onClick = { manual = true }, modifier = Modifier.testTag("day_manual")) { Text("Set myself") }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            when {
+                manual -> TextButton(
+                    onClick = { onSet(kcal.toAmount() ?: planned.kcal, p.toAmount() ?: planned.protein, c.toAmount() ?: planned.carbs, f.toAmount() ?: planned.fat, planned.fiber, com.nutrirecorder.app.data.TargetSource.MANUAL, "") },
+                    enabled = (kcal.toAmount() ?: 0.0) >= 1000,
+                    modifier = Modifier.testTag("day_save"),
+                ) { Text("Use for this day") }
+                ai is DayAiUi.Result -> TextButton(
+                    onClick = { ai.suggestion.let { onSet(it.kcal, it.protein, it.carbs, it.fat, it.fiber, com.nutrirecorder.app.data.TargetSource.AI, it.reason) } },
+                    modifier = Modifier.testTag("day_ai_apply"),
+                ) { Text("Use for this day") }
+                else -> Unit
+            }
+        },
+        dismissButton = {
+            Row {
+                if (current.basis == com.nutrirecorder.app.data.TargetBasis.DAY) TextButton(onClick = onBackToPlan, modifier = Modifier.testTag("day_back_to_plan")) { Text("Back to plan") }
+                TextButton(onClick = onDismiss) { Text(if (ai is DayAiUi.Loading) "Cancel" else "Close") }
+            }
+        },
+    )
+}
+
+private fun Double.toField0(): String = kotlin.math.round(this).toLong().toString()

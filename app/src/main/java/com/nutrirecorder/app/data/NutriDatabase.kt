@@ -58,6 +58,9 @@ interface EntryDao {
 
     @Query("SELECT COUNT(*) FROM entries WHERE photoPath = :path")
     suspend fun countWithPhoto(path: String): Int
+
+    @Query("SELECT DISTINCT photoPath FROM entries WHERE photoPath IS NOT NULL")
+    suspend fun photoPaths(): List<String>
 }
 
 @Dao
@@ -126,15 +129,57 @@ interface TargetDao {
     @Query("SELECT * FROM targets WHERE effectiveFromDay <= :day ORDER BY effectiveFromDay DESC LIMIT 1")
     suspend fun forDay(day: Long): TargetEntity?
     @Upsert suspend fun upsert(t: TargetEntity)
+    @Query("SELECT * FROM targets ORDER BY effectiveFromDay") suspend fun all(): List<TargetEntity>
+}
+
+@Dao
+interface DayTargetDao {
+    @Query("SELECT * FROM day_targets ORDER BY epochDay") fun observeAll(): Flow<List<DayTargetEntity>>
+    @Query("SELECT * FROM day_targets WHERE epochDay = :day") suspend fun forDay(day: Long): DayTargetEntity?
+    @Upsert suspend fun upsert(t: DayTargetEntity)
+    @Query("DELETE FROM day_targets WHERE epochDay = :day") suspend fun delete(day: Long)
+}
+
+/** An entry's Health Connect id and current version (for restore). */
+data class EntryVersion(val hcClientId: String, val version: Long)
+
+/** Whole-table reads and writes for backup and restore (nothing else should use these). */
+@Dao
+interface BackupDao {
+    @Query("SELECT * FROM entries ORDER BY id LIMIT :limit OFFSET :offset") suspend fun entriesPage(limit: Int, offset: Int): List<LogEntryEntity>
+    @Query("SELECT hcClientId, version FROM entries") suspend fun entryVersions(): List<EntryVersion>
+    @Query("SELECT * FROM foods ORDER BY id") suspend fun allFoods(): List<FoodEntity>
+    @Query("SELECT * FROM meals ORDER BY id") suspend fun allMeals(): List<MealEntity>
+    @Query("SELECT * FROM meal_items ORDER BY id") suspend fun allMealItems(): List<MealItemEntity>
+    @Query("SELECT * FROM targets ORDER BY effectiveFromDay") suspend fun allTargets(): List<TargetEntity>
+    @Query("SELECT * FROM day_targets ORDER BY epochDay") suspend fun allDayTargets(): List<DayTargetEntity>
+
+    @Query("DELETE FROM entries") suspend fun deleteEntries()
+    @Query("DELETE FROM foods") suspend fun deleteFoods()
+    @Query("DELETE FROM meal_items") suspend fun deleteMealItems()
+    @Query("DELETE FROM meals") suspend fun deleteMeals()
+    @Query("DELETE FROM targets") suspend fun deleteTargets()
+    @Query("DELETE FROM day_targets") suspend fun deleteDayTargets()
+    @Query("DELETE FROM providers") suspend fun deleteProviders()
+
+    @Insert(onConflict = androidx.room.OnConflictStrategy.REPLACE) suspend fun insertEntries(e: List<LogEntryEntity>)
+    @Insert(onConflict = androidx.room.OnConflictStrategy.REPLACE) suspend fun insertFoods(f: List<FoodEntity>)
+    @Insert(onConflict = androidx.room.OnConflictStrategy.REPLACE) suspend fun insertMeals(m: List<MealEntity>)
+    @Insert(onConflict = androidx.room.OnConflictStrategy.REPLACE) suspend fun insertMealItems(i: List<MealItemEntity>)
+    @Insert(onConflict = androidx.room.OnConflictStrategy.REPLACE) suspend fun insertTargets(t: List<TargetEntity>)
+    @Insert(onConflict = androidx.room.OnConflictStrategy.REPLACE) suspend fun insertDayTargets(t: List<DayTargetEntity>)
+    @Insert(onConflict = androidx.room.OnConflictStrategy.REPLACE) suspend fun insertProviders(p: List<AiProviderEntity>)
 }
 
 @Database(
     entities = [
         LogEntryEntity::class, HcPendingDelete::class, FoodEntity::class, MealEntity::class,
-        MealItemEntity::class, TargetEntity::class, AiProviderEntity::class,
+        MealItemEntity::class, TargetEntity::class, AiProviderEntity::class, DayTargetEntity::class,
     ],
-    version = 1,
+    version = 2,
     exportSchema = true,
+    // 2: weekday plans on targets, per-day targets.
+    autoMigrations = [androidx.room.AutoMigration(from = 1, to = 2)],
 )
 abstract class NutriDatabase : RoomDatabase() {
     abstract fun entryDao(): EntryDao
@@ -143,6 +188,8 @@ abstract class NutriDatabase : RoomDatabase() {
     abstract fun mealDao(): MealDao
     abstract fun targetDao(): TargetDao
     abstract fun providerDao(): ProviderDao
+    abstract fun backupDao(): BackupDao
+    abstract fun dayTargetDao(): DayTargetDao
 
     companion object {
         fun create(context: Context): NutriDatabase =

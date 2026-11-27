@@ -15,13 +15,7 @@
     <!-- Without this Health Connect only returns the 30 days before access was first granted. -->
     <uses-permission android:name="android.permission.health.READ_HEALTH_DATA_HISTORY" />
 
-    <!-- The user's own training apps (runtime permissions defined by those apps). -->
-    <uses-permission android:name="com.lifttracker.app.permission.READ_EXPORT" />
-    <uses-permission android:name="com.lifttracker.app.dev.permission.READ_EXPORT" />
-    <uses-permission android:name="com.healthanalyzer.app.permission.READ_EXPORT" />
-    <uses-permission android:name="com.healthanalyzer.app.dev.permission.READ_EXPORT" />
-
-    <!-- Other apps request this to read the nutrition export (same scheme as LiftTracker). -->
+    <!-- Other apps request this to read the nutrition export (LiftTracker and Run Analyzer). -->
     <permission
         android:name="${applicationId}.permission.READ_EXPORT"
         android:label="@string/export_permission_label"
@@ -31,10 +25,6 @@
     <queries>
         <package android:name="com.google.android.apps.healthdata" />
         <package android:name="com.sec.android.app.shealth" />
-        <package android:name="com.lifttracker.app" />
-        <package android:name="com.lifttracker.app.dev" />
-        <package android:name="com.healthanalyzer.app" />
-        <package android:name="com.healthanalyzer.app.dev" />
     </queries>
 
     <application

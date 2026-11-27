@@ -5,7 +5,11 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -37,6 +41,23 @@ import com.nutrirecorder.app.ui.PhotoReviewContent
 import com.nutrirecorder.app.ui.PortionDialog
 import com.nutrirecorder.app.ui.QuickAddDialog
 import com.nutrirecorder.app.ui.SearchState
+import com.nutrirecorder.app.ui.ComplianceCalendar
+import com.nutrirecorder.app.ui.WeekdayPlanDialog
+import com.nutrirecorder.app.ui.AiWeekdayUi
+import com.nutrirecorder.app.ui.DayTargetDialog
+import com.nutrirecorder.app.ui.DayAiUi
+import com.nutrirecorder.app.ui.SettingsHub
+import com.nutrirecorder.app.ui.SettingsPage
+import com.nutrirecorder.app.data.WeekdayPlan
+import com.nutrirecorder.app.data.resolve
+import com.nutrirecorder.app.ai.DailySuggestion
+import com.nutrirecorder.app.ui.AiHelpState
+import com.nutrirecorder.app.ui.FoodEditorContent
+import com.nutrirecorder.app.ui.PlaceDialog
+import com.nutrirecorder.app.ui.SelectionActions
+import com.nutrirecorder.app.ui.searchResults
+import com.nutrirecorder.app.ai.FoodSuggestion
+import com.nutrirecorder.app.data.FoodSource
 import com.nutrirecorder.app.ui.TargetsCard
 import com.nutrirecorder.app.ui.TodayContent
 import com.nutrirecorder.app.ui.TodayState
@@ -231,5 +252,185 @@ class ScreensTest {
         rule.onNodeWithText("2300").assertIsDisplayed()
         rule.onNodeWithText("2/7").assertIsDisplayed()
         rule.onNodeWithText("1/2").assertIsDisplayed()
+    }
+
+    // ---- Selection, copy / move ----
+
+    @Test fun longPressStartsSelectionAndTapTogglesWhileSelecting() {
+        val toggled = mutableListOf<Long>()
+        var edited = 0
+        var selection by mutableStateOf(emptySet<Long>())
+        rule.setContent {
+            NutriRecorderTheme {
+                TodayContent(
+                    TodayState(day, day, listOf(entry(1, MealSlot.BREAKFAST, "Oatmeal", 350.0), entry(2, MealSlot.BREAKFAST, "Coffee", 5.0)), null, null),
+                    {}, {}, {}, { edited++ }, {}, {},
+                    selection = selection,
+                    selectionActions = SelectionActions(toggle = { toggled += it.id; selection = if (it.id in selection) selection - it.id else selection + it.id }),
+                )
+            }
+        }
+        rule.onNodeWithTag("entry_1").performTouchInput { longClick() }
+        assertEquals(listOf(1L), toggled)
+        rule.onNodeWithTag("selection_count").assertTextEquals("1 selected")
+        // While selecting, a tap selects instead of opening the editor.
+        rule.onNodeWithTag("entry_2").performClick()
+        assertEquals(listOf(1L, 2L), toggled)
+        assertEquals(0, edited)
+        rule.onNodeWithTag("selection_count").assertTextEquals("2 selected")
+    }
+
+    @Test fun selectionBarRunsItsActions() {
+        val done = mutableListOf<String>()
+        rule.setContent {
+            NutriRecorderTheme {
+                TodayContent(
+                    TodayState(day, day, listOf(entry(1, MealSlot.LUNCH, "Soup", 200.0), entry(2, MealSlot.LUNCH, "Bread", 150.0)), null, null),
+                    {}, {}, {}, {}, {}, {},
+                    selection = setOf(1L),
+                    selectionActions = SelectionActions(
+                        selectAll = { done += "all" }, clear = { done += "clear" }, copy = { done += "copy" },
+                        move = { done += "move" }, saveAsMeal = { done += "meal" }, delete = { done += "delete" },
+                    ),
+                )
+            }
+        }
+        listOf("sel_all", "sel_copy", "sel_move", "sel_meal", "sel_delete", "sel_clear").forEach { rule.onNodeWithTag(it).performClick() }
+        assertEquals(listOf("all", "copy", "move", "meal", "delete", "clear"), done)
+    }
+
+    @Test fun placeDialogReturnsDayAndMeal() {
+        val today = LocalDate.of(2026, 11, 27)
+        var result: Pair<LocalDate, MealSlot?>? = null
+        rule.setContent { NutriRecorderTheme { PlaceDialog("Move 2 items to…", "Move", today, onDismiss = {}) { d, s -> result = d to s } } }
+        // Default: today, each entry keeps its meal.
+        rule.onNodeWithTag("place_confirm").performClick()
+        assertEquals(today to null, result)
+        rule.onNodeWithTag("place_day_1").performClick()
+        rule.onNodeWithTag("place_slot_DINNER").performClick()
+        rule.onNodeWithTag("place_confirm").performClick()
+        assertEquals(today.plusDays(1) to MealSlot.DINNER, result)
+    }
+
+    // ---- Search: local first ----
+
+    @Test fun searchShowsLocalResultsAndGoesOnlineOnlyOnTap() {
+        var submitted = 0
+        var state by mutableStateOf(
+            SearchState(query = "oat", local = listOf(FoodEntity(id = 7, name = "Oat flakes", source = FoodSource.CUSTOM, nutrients = Nutrients(370.0, 13.0, 59.0, 7.0)))),
+        )
+        rule.setContent { NutriRecorderTheme { LazyColumn { searchResults(state, onPick = {}, onSubmit = { submitted++ }) } } }
+        rule.onNodeWithText("Oat flakes").assertIsDisplayed()
+        rule.onNodeWithTag("local_count").assertTextEquals("1 on this phone")
+        rule.onNodeWithText("Open Food Facts").assertDoesNotExist()
+        rule.onNodeWithTag("search_online").performClick()
+        assertEquals(1, submitted)
+        state = state.copy(submitted = "oat")
+        rule.onNodeWithTag("search_online").assertDoesNotExist()
+        rule.onNodeWithText("Open Food Facts").assertIsDisplayed()
+    }
+
+    // ---- AI help ----
+
+    @Test fun foodEditorFillsFromAiAnswer() {
+        var ai by mutableStateOf<AiHelpState>(AiHelpState.Idle)
+        var asked: Pair<String, Boolean>? = null
+        var done = 0
+        rule.setContent {
+            NutriRecorderTheme {
+                FoodEditorContent(
+                    initial = FoodEntity(name = "", source = FoodSource.CUSTOM, nutrients = Nutrients()),
+                    isNew = true, onClose = {}, onSave = {}, onDelete = {},
+                    aiHelp = ai, onAskAi = { d, per100 -> asked = d to per100 }, onAiDone = { done++; ai = AiHelpState.Idle },
+                )
+            }
+        }
+        rule.onNodeWithTag("ai_help_open").performClick()
+        rule.onNodeWithTag("ai_help_text").performTextInput("plain greek yogurt")
+        rule.onNodeWithTag("ai_help_ask").performClick()
+        assertEquals("plain greek yogurt" to true, asked)
+        ai = AiHelpState.Food(FoodSuggestion("Greek yogurt", "", true, "", null, Nutrients(73.0, 9.9, 3.9, 2.0), "USDA."), "Test AI · model")
+        rule.waitForIdle()
+        assertEquals(1, done)
+        rule.onNodeWithTag("food_name").assertTextContains("Greek yogurt")
+        rule.onNodeWithTag("food_kcal").assertTextContains("73")
+        rule.onNodeWithTag("food_protein").assertTextContains("9.9")
+        rule.onNodeWithTag("ai_help_note").assertTextContains("Test AI", substring = true)
+    }
+
+    // ---- Targets: calendar, weekday plan, one day ----
+
+    @Test fun calendarColoursDaysByTarget() {
+        val month = java.time.YearMonth.of(2026, 11)
+        val target = TargetEntity(LocalDate.of(2026, 11, 1).toEpochDay(), 2000.0, 120.0, 220.0, 70.0)
+        fun t(d: Int, kcal: Double, protein: Double = 50.0) = DayTotal(month.atDay(d).toEpochDay(), kcal, protein, 200.0, 60.0, null, 3)
+        val totals = listOf(t(2, 2050.0, 130.0), t(3, 1500.0), t(4, 2600.0))
+        var opened: LocalDate? = null
+        rule.setContent {
+            NutriRecorderTheme { ComplianceCalendar(month, totals, listOf(target), emptyMap(), LocalDate.of(2026, 11, 27), {}, { opened = it }) }
+        }
+        rule.onNodeWithTag("cal_day_2_ON_TARGET").assertIsDisplayed()
+        rule.onNodeWithTag("cal_day_3_UNDER").assertIsDisplayed()
+        rule.onNodeWithTag("cal_day_4_OVER").assertIsDisplayed()
+        rule.onNodeWithTag("cal_day_5_NOT_LOGGED").assertIsDisplayed()
+        rule.onNodeWithText("1 of 3 logged days on target (±10 % kcal)").assertIsDisplayed()
+        rule.onNodeWithTag("cal_day_3_UNDER").performClick()
+        assertEquals(LocalDate.of(2026, 11, 3), opened)
+    }
+
+    @Test fun weekdayPlanDialogEditsADayAndUsesAiPlan() {
+        val base = TargetEntity(0, 2400.0, 160.0, 270.0, 75.0)
+        var ai by mutableStateOf<AiWeekdayUi>(AiWeekdayUi.Idle)
+        var saved: WeekdayPlan? = null
+        var asked: String? = null
+        rule.setContent {
+            NutriRecorderTheme { WeekdayPlanDialog(base, WeekdayPlan(), ai, onAskAi = { asked = it }, onSave = { saved = it }, onDismiss = {}) }
+        }
+        rule.onNodeWithTag("weekday_SUNDAY").performClick()
+        rule.onNodeWithTag("adj_kcal").performTextInput("600")
+        rule.onNodeWithTag("adj_carbs").performTextInput("130")
+        rule.onNodeWithTag("adj_save").performClick()
+        rule.onNodeWithTag("weekday_week_total").assertTextEquals("Week: +600 kcal compared with the same every day")
+        rule.onNodeWithTag("weekday_save").performClick()
+        assertEquals(600.0, saved!![java.time.DayOfWeek.SUNDAY].kcal, 0.0)
+        assertEquals(130.0, saved!![java.time.DayOfWeek.SUNDAY].carbs, 0.0)
+
+        rule.onNodeWithTag("weekday_ai_request").performTextInput("Monday rest")
+        rule.onNodeWithTag("weekday_ai_ask").performClick()
+        assertEquals("Monday rest", asked)
+        ai = AiWeekdayUi.Result(com.nutrirecorder.app.ai.WeekdaySuggestion(WeekdayPlan().with(java.time.DayOfWeek.MONDAY, com.nutrirecorder.app.data.DayAdjust(kcal = -300.0)), "Less on rest days."), "Test AI")
+        rule.onNodeWithTag("weekday_ai_use").performClick()
+        rule.onNodeWithTag("weekday_save").performClick()
+        assertTrue(saved!![java.time.DayOfWeek.SUNDAY].isZero)
+        assertEquals(-300.0, saved!![java.time.DayOfWeek.MONDAY].kcal, 0.0)
+    }
+
+    @Test fun dayTargetDialogAppliesAiAdjustment() {
+        val base = TargetEntity(0, 2400.0, 160.0, 270.0, 75.0)
+        val resolved = listOf(base).resolve(day)!!
+        var ai by mutableStateOf<DayAiUi>(DayAiUi.Idle)
+        var note: String? = null
+        var set: List<Any?>? = null
+        rule.setContent {
+            NutriRecorderTheme {
+                DayTargetDialog(day, resolved, ai, onAskAi = { note = it }, onSet = { k, p, c, f, fib, src, n -> set = listOf(k, p, c, f, fib, src, n) }, onBackToPlan = {}, onDismiss = {})
+            }
+        }
+        rule.onNodeWithTag("day_ai_note").performTextInput("ran 25 km")
+        rule.onNodeWithTag("day_ai_ask").performClick()
+        assertEquals("ran 25 km", note)
+        ai = DayAiUi.Result(DailySuggestion(2700.0, 165.0, 340.0, 75.0, null, "Refuel after the long run.", capped = false), "Test AI")
+        rule.onNodeWithTag("day_ai_values").assertTextEquals("2700 kcal · P 165 · C 340 · F 75 g")
+        rule.onNodeWithTag("day_ai_apply").performClick()
+        assertEquals(listOf(2700.0, 165.0, 340.0, 75.0, null, TargetSource.AI, "Refuel after the long run."), set)
+    }
+
+    @Test fun settingsHubOpensSections() {
+        val opened = mutableListOf<SettingsPage>()
+        rule.setContent { NutriRecorderTheme { SettingsHub(mapOf(SettingsPage.PROVIDERS to "Claude"), onOpen = { opened += it }) } }
+        rule.onNodeWithText("Claude").assertIsDisplayed()
+        rule.onNodeWithTag("settings_BACKUP").performClick()
+        rule.onNodeWithTag("settings_PROVIDERS").performClick()
+        assertEquals(listOf(SettingsPage.BACKUP, SettingsPage.PROVIDERS), opened)
     }
 }

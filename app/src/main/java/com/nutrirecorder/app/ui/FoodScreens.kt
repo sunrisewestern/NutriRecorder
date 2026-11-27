@@ -48,6 +48,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -94,7 +95,10 @@ import java.time.LocalDate
 // ---------------------------------------------------------------------------------------------
 
 @Composable
-fun SearchField(query: String, onQuery: (String) -> Unit, onSubmit: () -> Unit, onScan: (() -> Unit)?, modifier: Modifier = Modifier) {
+fun SearchField(query: String, onQuery: (String) -> Unit, onScan: (() -> Unit)?, modifier: Modifier = Modifier) {
+    // The keyboard's search key only closes the keyboard: local results are already showing, and
+    // online databases are searched only from the "Search online" button (they rate-limit).
+    val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
     OutlinedTextField(
         value = query,
         onValueChange = onQuery,
@@ -109,34 +113,46 @@ fun SearchField(query: String, onQuery: (String) -> Unit, onSubmit: () -> Unit, 
         },
         singleLine = true,
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-        keyboardActions = KeyboardActions(onSearch = { onSubmit() }),
+        keyboardActions = KeyboardActions(onSearch = { keyboard?.hide() }),
         shape = RoundedCornerShape(14.dp),
     )
 }
 
-/** Local matches while typing, then Open Food Facts and USDA after submitting. */
+/**
+ * Local first: your foods and the built-in USDA copy while typing. Open Food Facts and USDA online
+ * are searched only when you tap "Search online", which stays at the top of the results.
+ */
 fun LazyListScope.searchResults(state: SearchState, onPick: (FoodEntity) -> Unit, onSubmit: () -> Unit) {
     if (state.query.isBlank()) {
-        item { EmptyHint("Type a food. Your own foods and the built-in USDA database show up as you type; online databases are searched when you submit.") }
+        item { EmptyHint("Type a food. Your own foods and the built-in USDA database show up as you type; tap \"Search online\" to look further.") }
         return
+    }
+    val q = state.query.trim()
+    val offlineHits = state.offline.distinctBy { it.sourceId }
+    if (state.submitted != q && q.length >= 2) {
+        item(key = "online_bar") {
+            val n = state.local.size + offlineHits.size
+            Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    if (n == 0) "No matches on this phone" else "$n on this phone",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f).testTag("local_count"),
+                )
+                OutlinedButton(onClick = onSubmit, modifier = Modifier.testTag("search_online")) { Text("Search online") }
+            }
+        }
     }
     if (state.local.isNotEmpty()) {
         item { ResultHeader("My foods") }
         items(state.local, key = { "local_${it.id}" }) { f -> FoodRow(f, onClick = { onPick(f) }) }
     }
-    val offline = state.offline.distinctBy { it.sourceId }
+    val offline = offlineHits
     if (offline.isNotEmpty()) {
         item(key = "h_offline") { ResultHeader("USDA (offline)") }
         items(offline, key = { "offline_${it.sourceId}" }) { hit -> HitRow(hit, onClick = { onPick(hit.toEntity()) }) }
     }
-    if (state.submitted != state.query.trim()) {
-        item {
-            OutlinedButton(onClick = onSubmit, modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp).testTag("search_online")) {
-                Text("Search online for \"${state.query.trim()}\"")
-            }
-        }
-        return
-    }
+    if (state.submitted != q) return
     onlineSection("Open Food Facts", state.off, "off", onPick)
     // Foods already listed from the offline copy aren't repeated.
     val shown = offline.mapTo(HashSet()) { it.sourceId }
@@ -321,7 +337,7 @@ fun AddFoodScreen(
             Spacer(Modifier.height(8.dp))
             when (tab) {
                 0 -> {
-                    SearchField(search.query, vm::setQuery, vm::submitSearch, onScan = ::scan)
+                    SearchField(search.query, vm::setQuery, onScan = ::scan)
                     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
                         searchResults(search, onPick = { picked = it }, onSubmit = vm::submitSearch)
                     }
@@ -448,7 +464,7 @@ fun FoodsTab(
                     }
                 }
                 else -> {
-                    SearchField(search.query, vm::setQuery, vm::submitSearch, onScan = {
+                    SearchField(search.query, vm::setQuery, onScan = {
                         if (scanning) return@SearchField
                         scanning = true
                         scope.launch {
@@ -504,15 +520,21 @@ fun FoodEditorScreen(vm: FoodsViewModel, foodId: Long?, barcode: String?, onClos
     LaunchedEffect(foodId) {
         if (foodId != null) { original = vm.food(foodId); loaded = true }
     }
-    if (!loaded) return
+    // Same frame as the editor while the food loads, instead of an empty screen for a moment.
+    if (!loaded) { EditorPlaceholder("Edit food", onClose); return }
     val base = original ?: vm.newFood(barcode)
     var confirmDelete by remember { mutableStateOf(false) }
+    val aiHelp by vm.aiHelp.collectAsStateWithLifecycle()
+    DisposableEffect(Unit) { onDispose { vm.resetAiHelp() } }
     FoodEditorContent(
         initial = base,
         isNew = original == null,
         onClose = onClose,
         onSave = { vm.saveFood(it) { onClose() } },
         onDelete = { confirmDelete = true },
+        aiHelp = aiHelp,
+        onAskAi = vm::askFoodAi,
+        onAiDone = vm::resetAiHelp,
     )
     if (confirmDelete && original != null) {
         AlertDialog(
@@ -527,7 +549,17 @@ fun FoodEditorScreen(vm: FoodsViewModel, foodId: Long?, barcode: String?, onClos
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun FoodEditorContent(initial: FoodEntity, isNew: Boolean, onClose: () -> Unit, onSave: (FoodEntity) -> Unit, onDelete: () -> Unit) {
+fun FoodEditorContent(
+    initial: FoodEntity,
+    isNew: Boolean,
+    onClose: () -> Unit,
+    onSave: (FoodEntity) -> Unit,
+    onDelete: () -> Unit,
+    aiHelp: AiHelpState = AiHelpState.Idle,
+    /** Description and "per 100 g" basis; null hides the AI card. */
+    onAskAi: ((String, Boolean) -> Unit)? = null,
+    onAiDone: () -> Unit = {},
+) {
     var name by rememberSaveable { mutableStateOf(initial.name) }
     var brand by rememberSaveable { mutableStateOf(initial.brand) }
     var per100 by rememberSaveable { mutableStateOf(initial.per100g) }
@@ -543,6 +575,21 @@ fun FoodEditorContent(initial: FoodEntity, isNew: Boolean, onClose: () -> Unit, 
     val macroKcal = (p.toAmount() ?: 0.0) * 4 + (c.toAmount() ?: 0.0) * 4 + (f.toAmount() ?: 0.0) * 9
     val resolvedKcal = kcal.toAmount()?.takeIf { it > 0 } ?: macroKcal
     val valid = name.isNotBlank() && resolvedKcal > 0
+    var aiNote by rememberSaveable { mutableStateOf("") }
+    // A finished AI answer fills the form once; everything stays editable before saving.
+    LaunchedEffect(aiHelp) {
+        val r = aiHelp as? AiHelpState.Food ?: return@LaunchedEffect
+        val sg = r.suggestion
+        if (name.isBlank() || isNew) name = sg.name
+        if (sg.brand.isNotBlank() && brand.isBlank()) brand = sg.brand
+        per100 = sg.per100g
+        if (sg.servingLabel.isNotBlank()) servingLabel = sg.servingLabel
+        sg.servingGrams?.let { servingGrams = it.toField() }
+        kcal = sg.nutrients.kcal.toField(); p = sg.nutrients.protein.toField(); c = sg.nutrients.carbs.toField(); f = sg.nutrients.fat.toField()
+        fiber = sg.nutrients.fiber.toField(); sugar = sg.nutrients.sugar.toField(); sodium = sg.nutrients.sodiumMg.toField()
+        aiNote = listOf("Filled in by ${r.providerLabel}. Check the values before saving.", sg.notes).filter { it.isNotBlank() }.joinToString(" ")
+        onAiDone()
+    }
 
     Scaffold(
         topBar = {
@@ -559,6 +606,16 @@ fun FoodEditorContent(initial: FoodEntity, isNew: Boolean, onClose: () -> Unit, 
             Modifier.padding(pad).padding(16.dp).verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            if (onAskAi != null) {
+                AiHelpCard(
+                    hint = "Describe the food, e.g. \"Costco rotisserie chicken, skin on\", or paste label values",
+                    initial = if (isNew) "" else listOf(initial.name, initial.brand).filter { it.isNotBlank() }.joinToString(", "),
+                    state = aiHelp,
+                    note = aiNote,
+                    onAsk = { onAskAi(it, per100) },
+                    onCancel = onAiDone,
+                )
+            }
             OutlinedTextField(name, { name = it }, label = { Text("Name") }, singleLine = true, modifier = Modifier.fillMaxWidth().testTag("food_name"))
             OutlinedTextField(brand, { brand = it }, label = { Text("Brand (optional)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
             initial.sourceId?.takeIf { initial.source == FoodSource.CUSTOM }?.let { Text("Barcode $it", style = MaterialTheme.typography.bodySmall) }
@@ -631,13 +688,15 @@ fun MealEditorScreen(vm: FoodsViewModel, mealId: Long?, onClose: () -> Unit) {
         vm.openDraft(mealId ?: 0L, original?.items.orEmpty())
         loaded = true
     }
-    if (!loaded) return
+    if (!loaded) { EditorPlaceholder("Edit meal", onClose); return }
     fun close() { vm.closeDraft(); onClose() }
     // Leaving without saving drops the draft, so reopening the meal shows what's saved.
     BackHandler { close() }
     var confirmDelete by remember { mutableStateOf(false) }
     val search by vm.search.collectAsStateWithLifecycle()
     val foods by vm.foods.collectAsStateWithLifecycle()
+    val aiHelp by vm.aiHelp.collectAsStateWithLifecycle()
+    DisposableEffect(Unit) { onDispose { vm.resetAiHelp() } }
     MealEditorContent(
         initial = original,
         items = vm.mealDraft,
@@ -648,6 +707,9 @@ fun MealEditorScreen(vm: FoodsViewModel, mealId: Long?, onClose: () -> Unit) {
         onClose = ::close,
         onSave = { meal, items -> vm.saveMeal(meal, items) { close() } },
         onDelete = { confirmDelete = true },
+        aiHelp = aiHelp,
+        onAskAi = vm::askMealAi,
+        onAiDone = vm::resetAiHelp,
     )
     if (confirmDelete && original != null) {
         AlertDialog(
@@ -673,6 +735,10 @@ fun MealEditorContent(
     onClose: () -> Unit,
     onSave: (MealEntity, List<MealItemEntity>) -> Unit,
     onDelete: () -> Unit,
+    aiHelp: AiHelpState = AiHelpState.Idle,
+    /** Description and "makes servings"; null hides the AI card. */
+    onAskAi: ((String, Double?) -> Unit)? = null,
+    onAiDone: () -> Unit = {},
 ) {
     var name by rememberSaveable { mutableStateOf(initial?.meal?.name.orEmpty()) }
     var servings by rememberSaveable { mutableStateOf(fmt(initial?.meal?.servings ?: 1.0)) }
@@ -683,6 +749,23 @@ fun MealEditorContent(
     var manual by remember { mutableStateOf(false) }
     val total = Nutrients.sum(items.map { it.nutrients })
     val perServing = total.scale(1.0 / (servings.toAmount()?.takeIf { it > 0 } ?: 1.0))
+    var aiNote by rememberSaveable { mutableStateOf("") }
+    // AI ingredients are added to the list (nothing is replaced); each one stays editable.
+    LaunchedEffect(aiHelp) {
+        val r = aiHelp as? AiHelpState.Meal ?: return@LaunchedEffect
+        val sg = r.suggestion
+        val wasEmpty = items.isEmpty()
+        sg.items.forEach { e ->
+            items += MealItemEntity(
+                mealId = 0, position = items.size, name = e.name,
+                amountLabel = e.grams?.let { "${fmt(it)} g" }.orEmpty(), grams = e.grams, nutrients = e.nutrients,
+            )
+        }
+        if (name.isBlank() && sg.name.isNotBlank()) name = sg.name
+        if (wasEmpty) servings = fmt(sg.servings)
+        aiNote = listOf("${sg.items.size} ingredient(s) from ${r.providerLabel}. Check them before saving.", sg.notes).filter { it.isNotBlank() }.joinToString(" ")
+        onAiDone()
+    }
 
     BackHandler(enabled = picking) { picking = false }
     if (picking) {
@@ -706,6 +789,18 @@ fun MealEditorContent(
             },
         ) { pad ->
             LazyColumn(Modifier.padding(pad).fillMaxSize().testTag("meal_editor_list"), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (onAskAi != null) {
+                    item {
+                        AiHelpCard(
+                            hint = "Describe the meal, e.g. \"chicken burrito bowl with guacamole, large\" or a recipe",
+                            initial = "",
+                            state = aiHelp,
+                            note = aiNote,
+                            onAsk = { onAskAi(it, servings.toAmount()?.takeIf { s -> s > 0 }) },
+                            onCancel = onAiDone,
+                        )
+                    }
+                }
                 item { OutlinedTextField(name, { name = it }, label = { Text("Meal name") }, singleLine = true, modifier = Modifier.fillMaxWidth().testTag("meal_name")) }
                 item {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -807,7 +902,7 @@ private fun IngredientPicker(
         },
     ) { pad ->
         Column(Modifier.padding(pad).padding(horizontal = 16.dp)) {
-            SearchField(search.query, onQuery, onSubmit, onScan = null)
+            SearchField(search.query, onQuery, onScan = null)
             LazyColumn(Modifier.fillMaxSize()) {
                 if (search.query.isBlank()) {
                     item { ResultHeader("My foods") }
@@ -873,4 +968,50 @@ private fun ItemValuesDialog(initial: MealItemEntity?, onDismiss: () -> Unit, on
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
+}
+
+/** "Describe it and let AI fill it in", shown at the top of the food and meal editors. */
+@Composable
+fun AiHelpCard(hint: String, initial: String, state: AiHelpState, note: String, onAsk: (String) -> Unit, onCancel: () -> Unit) {
+    var text by rememberSaveable { mutableStateOf(initial) }
+    var open by rememberSaveable { mutableStateOf(false) }
+    SectionCard(
+        title = "Fill in with AI",
+        subtitle = if (open) null else "Describe it and your AI estimates the values",
+        modifier = Modifier.testTag("ai_help_card"),
+        trailing = { if (!open) TextButton(onClick = { open = true }, modifier = Modifier.testTag("ai_help_open")) { Text("Use AI") } },
+    ) {
+        if (open) {
+            OutlinedTextField(
+                text, { text = it },
+                placeholder = { Text(hint) },
+                minLines = 2,
+                modifier = Modifier.fillMaxWidth().testTag("ai_help_text"),
+            )
+            when (state) {
+                is AiHelpState.Loading -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                    Text(if (state.chars > 0) "Thinking… ${state.chars} characters" else "Asking your AI…", modifier = Modifier.weight(1f))
+                    TextButton(onClick = onCancel) { Text("Stop") }
+                }
+                else -> Button(onClick = { onAsk(text) }, enabled = text.isNotBlank(), modifier = Modifier.fillMaxWidth().testTag("ai_help_ask")) { Text("Fill in") }
+            }
+            if (state is AiHelpState.Error) Text(state.message, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("ai_help_error"))
+        }
+        if (note.isNotBlank()) Text(note, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.testTag("ai_help_note"))
+    }
+}
+
+/** The editor's empty frame (top bar on the app background), shown for the moment its data loads. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun EditorPlaceholder(title: String, onClose: () -> Unit) {
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text(title) },
+                navigationIcon = { IconButton(onClick = onClose) { Icon(Icons.Filled.ArrowBack, "Back") } },
+            )
+        },
+    ) { pad -> Box(Modifier.padding(pad).fillMaxSize()) }
 }

@@ -124,4 +124,90 @@ class RepositoryTest {
         assertNotEquals(null, repo.targetFor(today.minusDays(10)))
         assertNull(repo.targetFor(today.minusDays(11)))
     }
+
+    @Test fun deleteAllAndRestoreBringsEntriesBackForHealthConnect() = runBlocking {
+        val day = LocalDate.now(zone).minusDays(1)
+        val ids = repo.log(day, MealSlot.LUNCH, listOf(NewEntry("A", Nutrients(100.0, 1.0, 1.0, 1.0)), NewEntry("B", Nutrients(200.0, 2.0, 2.0, 2.0))))
+        ids.forEach { id -> db.entryDao().byId(id)!!.let { db.entryDao().markHcSynced(it.id, it.version) } }
+        val before = ids.map { db.entryDao().byId(it)!! }
+
+        val removed = repo.deleteAll(before)
+        assertEquals(2, removed.size)
+        assertTrue(db.entryDao().forDay(day.toEpochDay()).isEmpty())
+        assertEquals(2, db.outboxDao().pending(10).size)
+
+        repo.restore(removed)
+        val back = db.entryDao().forDay(day.toEpochDay())
+        assertEquals(listOf("A", "B"), back.map { it.name })
+        assertEquals(before.map { it.id }, back.map { it.id })
+        assertEquals(before.map { it.hcClientId }, back.map { it.hcClientId })
+        assertTrue(back.all { it.needsHcWrite }) // written again even if the delete already reached Health Connect
+        assertTrue(db.outboxDao().pending(10).isEmpty())
+    }
+
+    @Test fun moveAndUndoMove() = runBlocking {
+        val day = LocalDate.now(zone).minusDays(2)
+        val id = repo.log(day, MealSlot.BREAKFAST, listOf(NewEntry("Eggs", Nutrients(150.0, 12.0, 1.0, 10.0)))).single()
+        val original = db.entryDao().byId(id)!!
+        db.entryDao().markHcSynced(id, original.version)
+
+        val target = day.plusDays(1)
+        val before = repo.move(listOf(original), target, MealSlot.LUNCH)
+        val moved = db.entryDao().byId(id)!!
+        assertEquals(target.toEpochDay(), moved.epochDay)
+        assertEquals(MealSlot.LUNCH, moved.slot)
+        assertEquals(target, Instant.ofEpochMilli(moved.loggedAt).atZone(zone).toLocalDate())
+        assertTrue(moved.needsHcWrite)
+
+        repo.restorePlacement(before)
+        val back = db.entryDao().byId(id)!!
+        assertEquals(original.epochDay, back.epochDay)
+        assertEquals(original.slot, back.slot)
+        assertEquals(original.loggedAt, back.loggedAt)
+        assertTrue(back.version > moved.version)
+
+        // Moving to where it already is changes nothing.
+        assertTrue(repo.move(listOf(back), day, null).isEmpty())
+    }
+
+    @Test fun copyKeepsEachSlotWhenNoneGiven() = runBlocking {
+        val from = LocalDate.now(zone).minusDays(1)
+        repo.log(from, MealSlot.BREAKFAST, listOf(NewEntry("Oats", Nutrients(300.0, 10.0, 50.0, 5.0))))
+        repo.log(from, MealSlot.DINNER, listOf(NewEntry("Pasta", Nutrients(600.0, 20.0, 90.0, 15.0))))
+        val list = db.entryDao().forDay(from.toEpochDay())
+        val to = LocalDate.now(zone)
+
+        val ids = repo.copy(list, to, null)
+        assertEquals(2, ids.size)
+        val copied = db.entryDao().forDay(to.toEpochDay()).associate { it.name to it.slot }
+        assertEquals(MealSlot.BREAKFAST, copied["Oats"])
+        assertEquals(MealSlot.DINNER, copied["Pasta"])
+
+        repo.copy(list, to, MealSlot.SNACK)
+        assertEquals(2, db.entryDao().forDay(to.toEpochDay()).count { it.slot == MealSlot.SNACK })
+        assertEquals(2, db.entryDao().forDay(from.toEpochDay()).size) // originals untouched
+    }
+
+    @Test fun weekdayPlanIsVersionedAndCarriedOver() = runBlocking {
+        val today = LocalDate.now(zone)
+        repo.setTargets(TargetEntity(0, 2400.0, 160.0, 270.0, 75.0), from = today.minusDays(10))
+        val plan = com.nutrirecorder.app.data.WeekdayPlan().with(java.time.DayOfWeek.SUNDAY, com.nutrirecorder.app.data.DayAdjust(kcal = 600.0, carbs = 130.0))
+        assertTrue(repo.setWeekdayPlan(plan, from = today))
+        val all = repo.observeTargets().first()
+        assertEquals(2, all.size)
+        assertTrue(all.first().weekdayPlan.isEmpty) // earlier days keep the plan they had
+        assertEquals(plan.days, all.last().weekdayPlan.days)
+
+        // New base targets keep the weekday plan.
+        repo.setTargets(TargetEntity(0, 2200.0, 150.0, 240.0, 70.0), from = today.plusDays(1))
+        assertEquals(plan.days, repo.observeTargets().first().last().weekdayPlan.days)
+
+        val nextSunday = today.plusDays(((java.time.DayOfWeek.SUNDAY.value - today.dayOfWeek.value + 7) % 7 + 7).toLong())
+        assertEquals(2800.0, repo.resolvedTarget(nextSunday)!!.kcal, 0.0)
+
+        repo.setDayTarget(com.nutrirecorder.app.data.DayTargetEntity(nextSunday.toEpochDay(), 2900.0, 150.0, 400.0, 70.0))
+        assertEquals(2900.0, repo.resolvedTarget(nextSunday)!!.kcal, 0.0)
+        repo.clearDayTarget(nextSunday)
+        assertEquals(2800.0, repo.resolvedTarget(nextSunday)!!.kcal, 0.0)
+    }
 }

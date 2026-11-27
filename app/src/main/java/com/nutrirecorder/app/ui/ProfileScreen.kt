@@ -1,8 +1,9 @@
 package com.nutrirecorder.app.ui
 
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.width
 import android.app.Activity
 import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -55,7 +56,6 @@ import com.nutrirecorder.app.profile.Profile
 import com.nutrirecorder.app.profile.Sex
 import com.nutrirecorder.app.profile.TargetCalculator
 import com.nutrirecorder.app.profile.TrainingType
-import com.nutrirecorder.app.training.CompanionStatus
 import com.nutrirecorder.app.ui.theme.CarbsColor
 import com.nutrirecorder.app.ui.theme.FatColor
 import com.nutrirecorder.app.ui.theme.FiberColor
@@ -70,10 +70,6 @@ fun ProfileScreen(vm: ProfileViewModel) {
     val app = context.applicationContext as NutriApp
     // Registered at the top of the screen (not inside a lazy item) so results survive scrolling and process death.
     val hcPermissions = rememberLauncherForActivityResult(PermissionController.createRequestPermissionResultContract()) { vm.refreshSources() }
-    val companionPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        vm.refreshSources()
-        if (!granted) android.widget.Toast.makeText(context, "Not allowed. You can allow it in Android Settings › Apps › NutriRecorder › Permissions.", android.widget.Toast.LENGTH_LONG).show()
-    }
     val profile by vm.profile.collectAsStateWithLifecycle()
     val calculated by vm.calculated.collectAsStateWithLifecycle()
     val targets by vm.targets.collectAsStateWithLifecycle()
@@ -81,6 +77,8 @@ fun ProfileScreen(vm: ProfileViewModel) {
     val summary by vm.summary.collectAsStateWithLifecycle()
     val loadingSummary by vm.loadingSummary.collectAsStateWithLifecycle()
     val ai by vm.ai.collectAsStateWithLifecycle()
+    val weekdayAi by vm.weekdayAi.collectAsStateWithLifecycle()
+    var editWeekdays by remember { mutableStateOf(false) }
     val snackbar = remember { SnackbarHostState() }
     LaunchedEffect(Unit) { vm.messages.collect { snackbar.showSnackbar(it) } }
 
@@ -97,6 +95,8 @@ fun ProfileScreen(vm: ProfileViewModel) {
                     onEdit = { editTargets = true },
                     onCalculator = { showCalc = true },
                     onAskAi = { askAi = true },
+                    weekdayPlan = current?.weekdayPlan ?: com.nutrirecorder.app.data.WeekdayPlan(),
+                    onWeekdays = { editWeekdays = true },
                 )
             }
             item { ProfileCard(profile, vm::update, onImport = vm::importBody, samsungInstalled = sources.samsungInstalled) }
@@ -104,7 +104,6 @@ fun ProfileScreen(vm: ProfileViewModel) {
                 SourcesCard(
                     vm, sources, summary, loadingSummary,
                     onAllowHealthConnect = { hcPermissions.launch(app.healthConnect.permissionsToRequest()) },
-                    onAllowCompanion = { companionPermission.launch(it) },
                 )
             }
         }
@@ -112,6 +111,16 @@ fun ProfileScreen(vm: ProfileViewModel) {
 
     if (editTargets) {
         ManualTargetsDialog(current, onDismiss = { editTargets = false }) { k, p, c, f, fib -> vm.setManual(k, p, c, f, fib); editTargets = false }
+    }
+    if (editWeekdays && current != null) {
+        WeekdayPlanDialog(
+            base = current,
+            initial = current.weekdayPlan,
+            ai = weekdayAi,
+            onAskAi = vm::askWeekdayAi,
+            onSave = { vm.saveWeekdayPlan(it); editWeekdays = false },
+            onDismiss = { vm.dismissWeekdayAi(); editWeekdays = false },
+        )
     }
     if (showCalc) {
         CalculatorDialog(calculated, onDismiss = { showCalc = false }) { vm.applyCalculated(); showCalc = false }
@@ -128,7 +137,14 @@ fun ProfileScreen(vm: ProfileViewModel) {
 
 /** Current targets with the ways to change them. Stateless for tests. */
 @Composable
-fun TargetsCard(target: TargetEntity?, onEdit: () -> Unit, onCalculator: () -> Unit, onAskAi: () -> Unit) {
+fun TargetsCard(
+    target: TargetEntity?,
+    onEdit: () -> Unit,
+    onCalculator: () -> Unit,
+    onAskAi: () -> Unit,
+    weekdayPlan: com.nutrirecorder.app.data.WeekdayPlan = com.nutrirecorder.app.data.WeekdayPlan(),
+    onWeekdays: (() -> Unit)? = null,
+) {
     var showNote by remember { mutableStateOf(false) }
     SectionCard(
         title = "Daily targets",
@@ -149,6 +165,21 @@ fun TargetsCard(target: TargetEntity?, onEdit: () -> Unit, onCalculator: () -> U
             if (target.note.isNotBlank()) {
                 TextButton(onClick = { showNote = !showNote }) { Text(if (showNote) "Hide explanation" else "Why these targets?") }
                 if (showNote) MarkdownText(target.note)
+            }
+            if (onWeekdays != null) {
+                HorizontalDivider()
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Weekday plan", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            if (weekdayPlan.isEmpty) "Every day the same. Add more for a long-run day, less for rest days." else weekdayPlan.summary(),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.testTag("weekday_summary"),
+                        )
+                    }
+                    TextButton(onClick = onWeekdays, modifier = Modifier.testTag("weekday_edit")) { Text(if (weekdayPlan.isEmpty) "Set up" else "Edit") }
+                }
             }
         } else {
             Text("Set targets yourself, use the calculator, or let your AI suggest them from your profile and training.", style = MaterialTheme.typography.bodyMedium)
@@ -244,7 +275,6 @@ private fun SourcesCard(
     summary: com.nutrirecorder.app.training.TrainingSummary?,
     loading: Boolean,
     onAllowHealthConnect: () -> Unit,
-    onAllowCompanion: (String) -> Unit,
 ) {
     val context = LocalContext.current
 
@@ -263,8 +293,6 @@ private fun SourcesCard(
             status = if (s.samsungInstalled) "Needs Samsung Health developer mode (data read)" else "Not installed",
             action = if (s.samsungInstalled) "Connect" to { (context as? Activity)?.let(vm::requestSamsung) ?: Unit } else null,
         )
-        CompanionRow("LiftTracker", s.useLiftTracker, s.liftTracker, { vm.setSource(Source.LIFT_TRACKER, it) }, onAllowCompanion)
-        CompanionRow("Run Analyzer", s.useRunAnalyzer, s.runAnalyzer, { vm.setSource(Source.RUN_ANALYZER, it) }, onAllowCompanion)
         HorizontalDivider()
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("Last 4 weeks", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
@@ -290,20 +318,6 @@ private fun SourceRow(name: String, on: Boolean, onToggle: (Boolean) -> Unit, st
         if (on && action != null) TextButton(onClick = action.second) { Text(action.first) }
         Switch(checked = on, onCheckedChange = onToggle, modifier = Modifier.testTag("source_$name"))
     }
-}
-
-@Composable
-private fun CompanionRow(name: String, on: Boolean, status: CompanionStatus, onToggle: (Boolean) -> Unit, onRequest: (String) -> Unit) {
-    SourceRow(
-        name, on, onToggle,
-        status = when (status) {
-            CompanionStatus.NotInstalled -> "Not installed"
-            CompanionStatus.NoExport -> "This version doesn't share its workouts yet"
-            is CompanionStatus.NeedsPermission -> "Allow NutriRecorder to read its workouts"
-            is CompanionStatus.Ready -> "Connected"
-        },
-        action = (status as? CompanionStatus.NeedsPermission)?.let { "Allow" to { onRequest(it.permission) } },
-    )
 }
 
 @Composable
@@ -403,5 +417,130 @@ fun AiTargetsDialog(state: AiTargetsUi, onAsk: (String) -> Unit, onApply: (com.n
             }
         },
         dismissButton = { TextButton(onClick = onDismiss, modifier = Modifier.testTag("ai_close")) { Text(if (state is AiTargetsUi.Loading) "Cancel" else "Close") } },
+    )
+}
+
+/**
+ * Per-weekday differences from the base targets, set by hand (tap a day) or suggested by the AI.
+ * Nothing is saved until "Save".
+ */
+@Composable
+fun WeekdayPlanDialog(
+    base: TargetEntity,
+    initial: com.nutrirecorder.app.data.WeekdayPlan,
+    ai: AiWeekdayUi,
+    onAskAi: (String) -> Unit,
+    onSave: (com.nutrirecorder.app.data.WeekdayPlan) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var plan by remember { mutableStateOf(initial) }
+    var editing by remember { mutableStateOf<java.time.DayOfWeek?>(null) }
+    var request by rememberSaveable { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Weekday plan") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    "Base: ${base.kcal.roundToInt()} kcal · P ${base.protein.roundToInt()} · C ${base.carbs.roundToInt()} · F ${base.fat.roundToInt()} g. Tap a day to change it.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                java.time.DayOfWeek.entries.forEach { d ->
+                    val a = plan[d]
+                    Row(
+                        Modifier.fillMaxWidth().clickable { editing = d }.padding(vertical = 6.dp).testTag("weekday_${d.name}"),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(d.getDisplayName(java.time.format.TextStyle.FULL, java.util.Locale.getDefault()), modifier = Modifier.width(96.dp), fontWeight = if (a.isZero) FontWeight.Normal else FontWeight.SemiBold)
+                        Text(if (a.isZero) "same" else a.summary(), style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("${(base.kcal + a.kcal).roundToInt()} kcal", style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+                val weekly = java.time.DayOfWeek.entries.sumOf { plan[it].kcal }
+                if (weekly != 0.0) Text("Week: ${com.nutrirecorder.app.data.DayAdjust.signed(weekly)} kcal compared with the same every day", style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("weekday_week_total"))
+                HorizontalDivider()
+                Text("Ask AI", style = MaterialTheme.typography.titleSmall)
+                when (ai) {
+                    is AiWeekdayUi.Loading -> {
+                        LinearProgressIndicator(Modifier.fillMaxWidth())
+                        Text(if (ai.chars == 0) "Thinking…" else "Writing… (${ai.chars} characters)", style = MaterialTheme.typography.bodySmall)
+                    }
+                    is AiWeekdayUi.Result -> {
+                        Text(ai.provider, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(ai.suggestion.plan.summary().ifBlank { "No changes suggested." }, fontWeight = FontWeight.SemiBold, modifier = Modifier.testTag("weekday_ai_plan"))
+                        MarkdownText(ai.suggestion.rationale)
+                        OutlinedButton(onClick = { plan = ai.suggestion.plan }, modifier = Modifier.testTag("weekday_ai_use")) { Text("Use this plan") }
+                    }
+                    else -> {
+                        OutlinedTextField(
+                            request, { request = it },
+                            placeholder = { Text("e.g. Sunday is my long run day, Monday rest") },
+                            modifier = Modifier.fillMaxWidth().testTag("weekday_ai_request"),
+                        )
+                        if (ai is AiWeekdayUi.Error) Text(ai.message, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                        OutlinedButton(onClick = { onAskAi(request) }, modifier = Modifier.testTag("weekday_ai_ask")) { Text("Suggest a plan") }
+                        Text("Your profile, targets and last 4 weeks of training are sent to your AI provider.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = { onSave(plan) }, modifier = Modifier.testTag("weekday_save")) { Text("Save") } },
+        dismissButton = {
+            Row {
+                if (!plan.isEmpty) TextButton(onClick = { plan = com.nutrirecorder.app.data.WeekdayPlan() }) { Text("Clear") }
+                TextButton(onClick = onDismiss) { Text("Cancel") }
+            }
+        },
+    )
+    editing?.let { d ->
+        DayAdjustDialog(d, base, plan[d], onDismiss = { editing = null }) { plan = plan.with(d, it); editing = null }
+    }
+}
+
+/** Differences for one weekday; shows the resulting values while typing. */
+@Composable
+private fun DayAdjustDialog(
+    day: java.time.DayOfWeek,
+    base: TargetEntity,
+    initial: com.nutrirecorder.app.data.DayAdjust,
+    onDismiss: () -> Unit,
+    onSave: (com.nutrirecorder.app.data.DayAdjust) -> Unit,
+) {
+    fun f(v: Double) = if (v == 0.0) "" else v.roundToInt().toString()
+    var kcal by remember { mutableStateOf(f(initial.kcal)) }
+    var p by remember { mutableStateOf(f(initial.protein)) }
+    var c by remember { mutableStateOf(f(initial.carbs)) }
+    var fat by remember { mutableStateOf(f(initial.fat)) }
+    // Signed numbers: "-200" takes 200 off.
+    fun String.signed(): Double = trim().replace(',', '.').replace('−', '-').toDoubleOrNull()?.takeIf { it.isFinite() } ?: 0.0
+    val adj = com.nutrirecorder.app.data.DayAdjust(kcal.signed(), p.signed(), c.signed(), fat.signed(), initial.fiber)
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(day.getDisplayName(java.time.format.TextStyle.FULL, java.util.Locale.getDefault())) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Amounts to add to the base (negative to take off).", style = MaterialTheme.typography.bodySmall)
+                @Composable
+                fun field(label: String, v: String, set: (String) -> Unit, unit: String, baseV: Double, d: Double, tag: String) =
+                    OutlinedTextField(
+                        v, { t -> set(t.filter { it.isDigit() || it == '-' || it == '.' || it == ',' || it == '−' }) },
+                        label = { Text("$label ($unit)") },
+                        supportingText = { Text("= ${(baseV + d).coerceAtLeast(0.0).roundToInt()} $unit") },
+                        singleLine = true,
+                        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Text),
+                        modifier = Modifier.fillMaxWidth().testTag(tag),
+                    )
+                field("Calories", kcal, { kcal = it }, "kcal", base.kcal, adj.kcal, "adj_kcal")
+                field("Protein", p, { p = it }, "g", base.protein, adj.protein, "adj_protein")
+                field("Carbs", c, { c = it }, "g", base.carbs, adj.carbs, "adj_carbs")
+                field("Fat", fat, { fat = it }, "g", base.fat, adj.fat, "adj_fat")
+                val macroDelta = adj.protein * 4 + adj.carbs * 4 + adj.fat * 9
+                if (kcal.isBlank() && macroDelta != 0.0) {
+                    TextButton(onClick = { kcal = macroDelta.roundToInt().toString() }) { Text("Use ${com.nutrirecorder.app.data.DayAdjust.signed(macroDelta)} kcal from the macros") }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = { onSave(adj) }, enabled = base.kcal + adj.kcal >= 1000, modifier = Modifier.testTag("adj_save")) { Text("OK") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
 }

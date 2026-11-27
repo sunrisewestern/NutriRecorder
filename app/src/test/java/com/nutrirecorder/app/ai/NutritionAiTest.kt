@@ -88,4 +88,48 @@ class NutritionAiTest {
         assertNull(AiJson.number("none"))
         assertNull(AiJson.number(null))
     }
+
+    @Test fun parsesFoodFromDescription() {
+        val text = """{"name":"Greek yogurt 2%","brand":"Fage","per":"serving","serving_label":"1 pot","serving_grams":"170 g",
+            "kcal":124,"protein_g":17,"carbs_g":6.6,"fat_g":3.4,"fiber_g":0,"sugar_g":6,"sodium_mg":61,"notes":"From the label."}"""
+        val f = NutritionAi.parseFood(text, per100gRequested = true)
+        assertEquals("Greek yogurt 2%", f.name)
+        assertEquals("Fage", f.brand)
+        assertFalse(f.per100g) // the answer's own basis wins over the request
+        assertEquals("1 pot", f.servingLabel)
+        assertEquals(170.0, f.servingGrams!!, 0.0)
+        assertEquals(124.0, f.nutrients.kcal, 0.0)
+        assertEquals(61.0, f.nutrients.sodiumMg!!, 0.0)
+    }
+
+    @Test fun foodWithoutBasisUsesTheRequestedOneAndMacrosForCalories() {
+        val f = NutritionAi.parseFood("""Sure: {"name":"Oats","protein_g":13,"carbs_g":60,"fat_g":7}""", per100gRequested = true)
+        assertTrue(f.per100g)
+        assertEquals(13 * 4 + 60 * 4 + 7 * 9.0, f.nutrients.kcal, 0.0)
+    }
+
+    @Test(expected = LlmException::class)
+    fun foodWithoutValuesIsAnError() {
+        NutritionAi.parseFood("I don't know that food.", per100gRequested = true)
+    }
+
+    @Test fun parsesMealIngredients() {
+        val text = """```json
+            {"name":"Burrito bowl","servings":2,"items":[
+              {"name":"rice","grams":300,"kcal":390,"protein_g":7,"carbs_g":85,"fat_g":1},
+              {"name":"chicken","grams":200,"kcal":330,"protein_g":62,"carbs_g":0,"fat_g":7}],
+             "notes":"Two portions."}
+            ```"""
+        val m = NutritionAi.parseMeal(text)
+        assertEquals("Burrito bowl", m.name)
+        assertEquals(2.0, m.servings, 0.0)
+        assertEquals(2, m.items.size)
+        assertEquals(720.0, m.items.sumOf { it.nutrients.kcal }, 0.0)
+        assertEquals("Two portions.", m.notes)
+    }
+
+    @Test(expected = LlmException::class)
+    fun mealWithoutItemsIsAnError() {
+        NutritionAi.parseMeal("""{"name":"x","items":[]}""")
+    }
 }

@@ -21,9 +21,6 @@ data class TrainingSession(
     val distanceM: Double? = null,
     /** App that recorded it, when known (Health Connect data origin / Samsung app id). */
     val originPackage: String? = null,
-    /** Strength only: lifted volume and completed sets (LiftTracker). */
-    val volumeKg: Double? = null,
-    val sets: Int? = null,
 ) {
     val minutes: Double get() = Duration.between(start, end).seconds.coerceAtLeast(0) / 60.0
 }
@@ -71,8 +68,6 @@ data class TrainingSummary(
                 append("- ${fmt.format(t.start)}: ${t.title} (${t.kind.label.lowercase()}), ${t.minutes.roundToInt()} min")
                 t.distanceM?.let { append(", ${"%.1f".format(it / 1000)} km") }
                 t.kcal?.let { append(", ${it.roundToInt()} kcal") }
-                t.volumeKg?.takeIf { it > 0 }?.let { append(", ${it.roundToInt()} kg volume") }
-                t.sets?.takeIf { it > 0 }?.let { append(", $it sets") }
                 appendLine()
             }
         }
@@ -83,14 +78,12 @@ data class TrainingSummary(
     companion object {
         /** Lower number wins when two sources have the same workout. */
         private fun priority(s: TrainingSession) = when (s.source) {
-            "LiftTracker" -> 0
-            "Run Analyzer" -> 1
-            "Samsung Health" -> 2
-            else -> 3
+            "Samsung Health" -> 0
+            else -> 1
         }
 
         /**
-         * The same workout often reaches several sources (LiftTracker and Samsung Health both write to
+         * The same workout often reaches several sources (Samsung Health also writes it to
          * Health Connect). Two sessions are the same when they overlap for at least half of the shorter
          * one; the copy from the richer source is kept.
          */

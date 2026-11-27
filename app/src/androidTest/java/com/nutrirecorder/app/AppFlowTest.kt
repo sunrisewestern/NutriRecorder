@@ -1,6 +1,9 @@
 package com.nutrirecorder.app
 
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
@@ -87,5 +90,59 @@ class AppFlowTest {
         rule.onNodeWithTag("tab_TODAY").performClick()
         rule.waitUntilAtLeastOneExists(hasText("Breakfast bowl"), 5_000)
         rule.onNodeWithTag("kcal_eaten").assertTextEquals("180")
+    }
+
+    private fun quickAdd(name: String, kcal: String) {
+        rule.onNodeWithTag("fab_add").performClick()
+        rule.onNodeWithTag("add_mode_QUICK").performClick()
+        rule.onNodeWithTag("quick_name").performTextInput(name)
+        rule.onNodeWithTag("quick_kcal").performTextInput(kcal)
+        rule.onNodeWithTag("quick_confirm").performClick()
+        rule.waitUntilAtLeastOneExists(hasText(name), 5_000)
+    }
+
+    @Test fun deleteShowsUndoThatBringsTheEntryBack() {
+        quickAdd("Apple", "95")
+        rule.onNodeWithText("Apple").performClick()
+        rule.onNodeWithTag("edit_delete").performClick()
+        rule.waitUntilDoesNotExist(hasText("Apple"), 5_000)
+        rule.waitUntilAtLeastOneExists(hasText("Undo"), 5_000)
+        rule.onNodeWithText("Undo").performClick()
+        rule.waitUntilAtLeastOneExists(hasText("Apple"), 5_000)
+        rule.onNodeWithTag("kcal_eaten").assertTextEquals("95")
+    }
+
+    @Test fun multiSelectMovesEntriesToAnotherMeal() {
+        quickAdd("Banana", "105")
+        rule.onNodeWithText("Banana").performTouchInput { longClick() }
+        rule.onNodeWithTag("selection_count").assertTextEquals("1 selected")
+        rule.onNodeWithTag("sel_move").performClick()
+        rule.onNodeWithTag("place_slot_DINNER").performClick()
+        rule.onNodeWithTag("place_confirm").performClick()
+        rule.onNodeWithTag("today_list").performScrollToNode(hasTestTag("slot_card_DINNER"))
+        rule.waitUntilAtLeastOneExists(hasText("Banana") and hasAnyAncestor(hasTestTag("slot_card_DINNER")), 5_000)
+        rule.onNodeWithTag("selection_bar").assertDoesNotExist()
+        // The move can be undone too.
+        rule.waitUntilAtLeastOneExists(hasText("Undo"), 5_000)
+    }
+
+    @Test fun settingsOpensASectionAndGoesBack() {
+        rule.onNodeWithTag("tab_SETTINGS").performClick()
+        rule.onNodeWithTag("settings_HEALTH").performClick()
+        rule.onNodeWithTag("settings_page_title").assertTextEquals("Health Connect")
+        rule.onNodeWithTag("settings_back").performClick()
+        rule.onNodeWithTag("settings_hub").assertExists()
+        rule.onNodeWithTag("settings_MODELS").performClick()
+        rule.waitUntilAtLeastOneExists(hasText("Daily adjustment"), 5_000)
+    }
+
+    @Test fun trendsCalendarOpensADayInTheDiary() {
+        quickAdd("Rice", "300")
+        rule.onNodeWithTag("tab_TRENDS").performClick()
+        rule.onNodeWithTag("trends").performScrollToNode(hasTestTag("compliance_calendar"))
+        val today = java.time.LocalDate.now().dayOfMonth
+        rule.onNodeWithTag("cal_day_${today}_NO_TARGET").performClick()
+        rule.waitUntilAtLeastOneExists(hasText("Rice"), 5_000)
+        rule.onNodeWithTag("day_title", useUnmergedTree = true).assertTextEquals("Today")
     }
 }

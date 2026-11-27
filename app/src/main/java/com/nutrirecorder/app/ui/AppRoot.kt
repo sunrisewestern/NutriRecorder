@@ -18,8 +18,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -36,6 +38,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.nutrirecorder.app.data.MealSlot
+import kotlinx.coroutines.flow.collectLatest
 import java.time.LocalDate
 import java.time.LocalTime
 
@@ -91,7 +94,18 @@ fun AppRoot(
     var foodsSection by rememberSaveable { mutableIntStateOf(0) }
     val day by diaryVm.day.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
-    LaunchedEffect(Unit) { diaryVm.messages.collect { snackbar.showSnackbar(it) } }
+    val selection by diaryVm.selection.collectAsStateWithLifecycle()
+    // collectLatest: a new message replaces the one showing, so an Undo always belongs to the latest action.
+    LaunchedEffect(Unit) {
+        diaryVm.messages.collectLatest { m ->
+            val result = snackbar.showSnackbar(
+                m.text,
+                actionLabel = if (m.undo != null) "Undo" else null,
+                duration = SnackbarDuration.Short,
+            )
+            if (result == SnackbarResult.ActionPerformed) m.undo?.invoke()
+        }
+    }
 
     when (val o = overlay) {
         is Overlay.AddFood -> {
@@ -128,7 +142,7 @@ fun AppRoot(
     Scaffold(
         snackbarHost = { SnackbarHost(snackbar) },
         floatingActionButton = {
-            if (tab == Tab.TODAY.ordinal) {
+            if (tab == Tab.TODAY.ordinal && selection.isEmpty()) {
                 FloatingActionButton(onClick = { addSheet = true }, modifier = Modifier.testTag("fab_add")) { Icon(Icons.Filled.Add, "Add food") }
             }
         },
@@ -138,6 +152,7 @@ fun AppRoot(
                     NavigationBarItem(
                         selected = tab == t.ordinal,
                         onClick = {
+                            if (t != Tab.TODAY) diaryVm.clearSelection()
                             tab = t.ordinal
                             if (t == Tab.PROFILE) profileVm.refreshSources()
                             if (t == Tab.SETTINGS) settingsVm.refreshHc()
@@ -161,9 +176,9 @@ fun AppRoot(
                     onEditMeal = { overlay = Overlay.MealEditor(it) },
                     onCreateFoodForBarcode = { overlay = Overlay.FoodEditor(null, it) },
                 )
-                Tab.TRENDS -> TrendsScreen(diaryVm)
+                Tab.TRENDS -> TrendsScreen(diaryVm, onOpenDay = { diaryVm.setDay(it); tab = Tab.TODAY.ordinal })
                 Tab.PROFILE -> ProfileScreen(profileVm)
-                Tab.SETTINGS -> SettingsScreen(settingsVm)
+                Tab.SETTINGS -> SettingsScreen(settingsVm, onSettingsRestored = profileVm::reload)
             }
         }
     }

@@ -2,6 +2,9 @@ plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
+    // The Samsung Health Data SDK's request classes use @Parcelize; without its runtime every read fails
+    // with NoClassDefFoundError: kotlinx.parcelize.Parceler.
+    id("org.jetbrains.kotlin.plugin.parcelize")
     id("com.google.devtools.ksp")
 }
 
@@ -56,6 +59,10 @@ android {
     testOptions {
         unitTests.isReturnDefaultValues = true
     }
+    // Exported Room schemas, so instrumented tests can check database migrations.
+    sourceSets {
+        getByName("androidTest") { assets.srcDir("$projectDir/schemas") }
+    }
     packaging {
         resources.excludes += setOf("META-INF/INDEX.LIST", "META-INF/DEPENDENCIES", "META-INF/*.kotlin_module")
     }
@@ -106,6 +113,8 @@ dependencies {
     ksp("androidx.room:room-compiler:2.7.2")
 
     implementation("androidx.health.connect:connect-client:1.1.0")
+    // Scheduled automatic backups (local folder / WebDAV), same as Run Analyzer.
+    implementation("androidx.work:work-runtime-ktx:2.9.1")
     // Barcode scanning through Google Play services (no camera permission, UI provided by Play services)
     implementation("com.google.android.gms:play-services-code-scanner:16.1.0")
 

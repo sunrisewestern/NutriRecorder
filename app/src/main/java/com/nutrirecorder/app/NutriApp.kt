@@ -43,7 +43,7 @@ class NutriApp : Application() {
     val profileStore by lazy { ProfileStore(this) }
     val healthConnect by lazy { HealthConnectManager(this) }
     val samsung by lazy { SamsungHealthSource(this) }
-    val training by lazy { TrainingRepository(this, healthConnect, samsung, prefs) }
+    val training by lazy { TrainingRepository(healthConnect, samsung, prefs) }
     val ai: AiService get() = AiService(this, database.providerDao())
     val openFoodFacts by lazy { OpenFoodFactsClient() }
     val usda by lazy { UsdaClient({ prefs.usdaApiKey }) }
@@ -55,6 +55,12 @@ class NutriApp : Application() {
         super.onCreate()
         // Unpacks the bundled USDA foods in the background so the first search is instant.
         appScope.launch { runCatching { usdaOffline.ensureLoaded() } }
+        // Keeps the automatic backup schedule registered (WorkManager keeps an existing one).
+        com.nutrirecorder.app.backup.AutoBackupScheduler.sync(this, replace = false)
+        // Photos of deleted entries are kept while an undo is offered; clear the ones left behind.
+        // The repository is taken now so a test database swapped in later is never consulted.
+        val realRepo = repository
+        appScope.launch { runCatching { realRepo.purgeOrphanPhotos(com.nutrirecorder.app.ui.Photos.dir(this@NutriApp)) } }
     }
 
     private val _syncState = MutableStateFlow<SyncOutcome?>(null)

@@ -35,6 +35,7 @@ private class FakeEntries : EntryDao {
     override fun observeUnsyncedCount(): Flow<Int> = flowOf(0)
     override suspend fun markHcSynced(id: Long, version: Long) { rows[id]?.let { if (it.version == version) rows[id] = it.copy(hcSyncedVersion = version) } }
     override suspend fun countWithPhoto(path: String) = rows.values.count { it.photoPath == path }
+    override suspend fun photoPaths(): List<String> = rows.values.mapNotNull { it.photoPath }.distinct()
 }
 
 private class FakeOutbox : HcOutboxDao {

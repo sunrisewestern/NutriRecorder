@@ -34,6 +34,7 @@ class NutriRepository(
     private val foods = db.foodDao()
     private val meals = db.mealDao()
     private val targets = db.targetDao()
+    private val dayTargets = db.dayTargetDao()
 
     // ---- Diary ----
 
@@ -104,26 +105,115 @@ class NutriRepository(
         if (changed) onDiaryChanged()
     }
 
-    suspend fun delete(entry: LogEntryEntity) {
+    /** Deletes one entry and, when nothing else uses it, its photo. */
+    suspend fun delete(entry: LogEntryEntity) = purgePhotos(deleteAll(listOf(entry)))
+
+    /**
+     * Deletes entries and returns them as they were, for [restore]. Photos stay on disk so an undo
+     * can bring them back; call [purgePhotos] once the undo is no longer offered.
+     */
+    suspend fun deleteAll(list: List<LogEntryEntity>): List<LogEntryEntity> {
+        if (list.isEmpty()) return emptyList()
         val removed = db.withTransaction {
-            val current = entries.byId(entry.id) ?: return@withTransaction null
-            // Always queue the Health Connect delete: a sync may be writing this entry right now even
-            // if it wasn't synced before. Deleting an id Health Connect doesn't have is harmless.
-            outbox.queue(HcPendingDelete(current.hcClientId))
-            entries.delete(current)
-            current
-        } ?: return
-        removed.photoPath?.let { path ->
-            withContext(Dispatchers.IO) { if (entries.countWithPhoto(path) == 0) File(path).delete() }
+            list.mapNotNull { e ->
+                val current = entries.byId(e.id) ?: return@mapNotNull null
+                // Always queue the Health Connect delete: a sync may be writing this entry right now even
+                // if it wasn't synced before. Deleting an id Health Connect doesn't have is harmless.
+                outbox.queue(HcPendingDelete(current.hcClientId))
+                entries.delete(current)
+                current
+            }
+        }
+        if (removed.isNotEmpty()) onDiaryChanged()
+        return removed
+    }
+
+    /** Deletes the photo files of [removed] entries that no remaining entry uses. */
+    suspend fun purgePhotos(removed: List<LogEntryEntity>) {
+        val paths = removed.mapNotNull { it.photoPath }.distinct()
+        if (paths.isEmpty()) return
+        withContext(Dispatchers.IO) { paths.forEach { if (entries.countWithPhoto(it) == 0) File(it).delete() } }
+    }
+
+    /**
+     * Puts deleted entries back (undo). They keep their ids and Health Connect record ids; the queued
+     * Health Connect delete is dropped and the version goes up, so the next sync writes them again
+     * even if the delete already reached Health Connect.
+     */
+    suspend fun restore(removed: List<LogEntryEntity>) {
+        if (removed.isEmpty()) return
+        db.withTransaction {
+            outbox.clear(removed.map { it.hcClientId })
+            removed.forEach { e -> if (entries.byId(e.id) == null) entries.insert(e.copy(version = LogEntryEntity.nextVersion(e.version))) }
         }
         onDiaryChanged()
     }
 
-    /** Copies entries (e.g. yesterday's breakfast) to [day]/[slot] as new entries. */
-    suspend fun copy(list: List<LogEntryEntity>, day: LocalDate, slot: MealSlot) = log(
-        day, slot,
-        list.map { NewEntry(it.name, it.nutrients, it.amountLabel, it.grams, it.source, it.refId, it.photoPath) },
-    )
+    /**
+     * Moves entries to [day] and [slot] (null keeps each entry's own slot). Returns the entries as
+     * they were before, for [restorePlacement].
+     */
+    suspend fun move(list: List<LogEntryEntity>, day: LocalDate, slot: MealSlot?): List<LogEntryEntity> {
+        val z = zone()
+        val before = db.withTransaction {
+            list.mapNotNull { e ->
+                val old = entries.byId(e.id) ?: return@mapNotNull null
+                val toSlot = slot ?: old.slot
+                if (old.epochDay == day.toEpochDay() && old.slot == toSlot) return@mapNotNull null
+                val at = LogEntryEntity.timeFor(day, toSlot, z).toEpochMilli()
+                entries.update(
+                    old.copy(
+                        epochDay = day.toEpochDay(), slot = toSlot, loggedAt = at,
+                        zoneOffsetSec = z.rules.getOffset(java.time.Instant.ofEpochMilli(at)).totalSeconds,
+                        version = LogEntryEntity.nextVersion(old.version),
+                    ),
+                )
+                old
+            }
+        }
+        if (before.isNotEmpty()) onDiaryChanged()
+        return before
+    }
+
+    /** Undoes [move]: puts entries back on their old day, slot and time. */
+    suspend fun restorePlacement(before: List<LogEntryEntity>) {
+        if (before.isEmpty()) return
+        db.withTransaction {
+            before.forEach { prev ->
+                val cur = entries.byId(prev.id) ?: return@forEach
+                entries.update(
+                    cur.copy(
+                        epochDay = prev.epochDay, slot = prev.slot, loggedAt = prev.loggedAt, zoneOffsetSec = prev.zoneOffsetSec,
+                        version = LogEntryEntity.nextVersion(cur.version),
+                    ),
+                )
+            }
+        }
+        onDiaryChanged()
+    }
+
+    /**
+     * Copies entries (e.g. yesterday's breakfast) to [day] as new entries, into [slot] or, when it is
+     * null, each into its own slot. Returns the new entry ids.
+     */
+    suspend fun copy(list: List<LogEntryEntity>, day: LocalDate, slot: MealSlot?): List<Long> {
+        val groups = if (slot != null) mapOf(slot to list) else list.groupBy { it.slot }
+        return groups.flatMap { (s, items) ->
+            log(day, s, items.map { NewEntry(it.name, it.nutrients, it.amountLabel, it.grams, it.source, it.refId, it.photoPath) })
+        }
+    }
+
+    suspend fun entriesByIds(ids: Collection<Long>): List<LogEntryEntity> = ids.mapNotNull { entries.byId(it) }
+
+    /**
+     * Deletes photo files in [dir] that no entry uses and that are older than [minAgeMs] (left over
+     * when the app closed while an undo was still offered, or a photo was never logged).
+     */
+    suspend fun purgeOrphanPhotos(dir: File, minAgeMs: Long = 24 * 3600_000L) = withContext(Dispatchers.IO) {
+        val used = entries.photoPaths().toSet()
+        val cutoff = System.currentTimeMillis() - minAgeMs
+        dir.listFiles()?.filter { it.isFile && it.absolutePath !in used && it.lastModified() < cutoff }?.forEach { it.delete() }
+    }
 
     // ---- Foods ----
 
@@ -176,7 +266,31 @@ class NutriRepository(
     fun observeTargets(): Flow<List<TargetEntity>> = targets.observeAll()
     suspend fun targetFor(day: LocalDate) = targets.forDay(day.toEpochDay())
 
-    /** New targets apply from [from] on (today by default); earlier days keep theirs. */
-    suspend fun setTargets(t: TargetEntity, from: LocalDate = LocalDate.now(zone())) =
-        targets.upsert(t.copy(effectiveFromDay = from.toEpochDay(), updatedAt = System.currentTimeMillis()))
+    /**
+     * New targets apply from [from] on (today by default); earlier days keep theirs. Unless [t]
+     * brings its own, the weekday plan in force carries over (it is stored as differences).
+     */
+    suspend fun setTargets(t: TargetEntity, from: LocalDate = LocalDate.now(zone()), keepWeekdays: Boolean = true) {
+        db.withTransaction {
+            val weekdays = if (keepWeekdays && t.weekdays.isBlank()) targets.forDay(from.toEpochDay())?.weekdays.orEmpty() else t.weekdays
+            targets.upsert(t.copy(effectiveFromDay = from.toEpochDay(), updatedAt = System.currentTimeMillis(), weekdays = weekdays))
+        }
+    }
+
+    /** Changes only the weekday plan, from [from] on (as a new target version, so past days keep theirs). */
+    suspend fun setWeekdayPlan(plan: WeekdayPlan, from: LocalDate = LocalDate.now(zone())): Boolean = db.withTransaction {
+        val current = targets.forDay(from.toEpochDay()) ?: return@withTransaction false
+        targets.upsert(current.copy(effectiveFromDay = from.toEpochDay(), updatedAt = System.currentTimeMillis(), weekdays = plan.encode()))
+        true
+    }
+
+    fun observeDayTargets(): Flow<List<DayTargetEntity>> = dayTargets.observeAll()
+    suspend fun setDayTarget(t: DayTargetEntity) = dayTargets.upsert(t.copy(updatedAt = System.currentTimeMillis()))
+    suspend fun clearDayTarget(day: LocalDate) = dayTargets.delete(day.toEpochDay())
+
+    /** The target that applies on [day] (its own, else the plan with the weekday change). */
+    suspend fun resolvedTarget(day: LocalDate): ResolvedTarget? {
+        val base = targets.forDay(day.toEpochDay()) ?: return null
+        return listOf(base).resolve(day, dayTargets.forDay(day.toEpochDay())?.let { mapOf(it.epochDay to it) }.orEmpty())
+    }
 }
