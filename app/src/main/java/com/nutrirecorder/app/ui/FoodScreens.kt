@@ -1,6 +1,12 @@
 package com.nutrirecorder.app.ui
 
 import android.content.Context
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.FileProvider
+import java.io.File
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -284,7 +290,8 @@ fun AddFoodScreen(
     slot: MealSlot,
     startMode: AddMode,
     onClose: () -> Unit,
-    onCreateFood: (barcode: String?) -> Unit,
+    /** Opens the food editor; [fromLabel] starts it with the camera on the nutrition label. */
+    onCreateFood: (barcode: String?, fromLabel: Boolean) -> Unit,
 ) {
     val search by vm.search.collectAsStateWithLifecycle()
     val foods by vm.foods.collectAsStateWithLifecycle()
@@ -344,7 +351,10 @@ fun AddFoodScreen(
                 }
                 1 -> LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
                     item {
-                        TextButton(onClick = { onCreateFood(null) }) { Icon(Icons.Filled.Add, null); Text("New food") }
+                        Row {
+                            TextButton(onClick = { onCreateFood(null, false) }, modifier = Modifier.testTag("add_new_food")) { Icon(Icons.Filled.Add, null); Text("New food") }
+                            TextButton(onClick = { onCreateFood(null, true) }, modifier = Modifier.testTag("add_from_label")) { Text("From label photo") }
+                        }
                     }
                     if (foods.isEmpty()) item { EmptyHint("No saved foods yet. Foods you log from a search are kept here.") }
                     items(foods, key = { it.id }) { f -> FoodRow(f, onClick = { picked = f }) }
@@ -373,8 +383,13 @@ fun AddFoodScreen(
         AlertDialog(
             onDismissRequest = { notFound = null },
             title = { Text("Product not found") },
-            text = { Text("Barcode $code isn't in Open Food Facts. Create it as your own food? Next time the barcode finds it.") },
-            confirmButton = { TextButton(onClick = { notFound = null; onCreateFood(code) }) { Text("Create food") } },
+            text = { Text("Barcode $code isn't in Open Food Facts. Create it as your own food? Photograph its nutrition label and AI reads the values, or type them in. Next time the barcode finds it.") },
+            confirmButton = {
+                Row {
+                    TextButton(onClick = { notFound = null; onCreateFood(code, false) }, modifier = Modifier.testTag("not_found_type")) { Text("Type values") }
+                    TextButton(onClick = { notFound = null; onCreateFood(code, true) }, modifier = Modifier.testTag("not_found_label")) { Text("Photo of label") }
+                }
+            },
             dismissButton = { TextButton(onClick = { notFound = null }) { Text("Cancel") } },
         )
     }
@@ -514,7 +529,16 @@ fun FoodsTab(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun FoodEditorScreen(vm: FoodsViewModel, foodId: Long?, barcode: String?, onClose: () -> Unit) {
+fun FoodEditorScreen(
+    vm: FoodsViewModel,
+    foodId: Long?,
+    barcode: String?,
+    onClose: () -> Unit,
+    /** Day and meal to log the food to after saving (opened from "Add"); null just saves it. */
+    logTo: Pair<LocalDate, MealSlot>? = null,
+    /** Open the camera on the nutrition label straight away. */
+    scanLabel: Boolean = false,
+) {
     var original by remember { mutableStateOf<FoodEntity?>(null) }
     var loaded by remember { mutableStateOf(foodId == null) }
     LaunchedEffect(foodId) {
@@ -524,18 +548,49 @@ fun FoodEditorScreen(vm: FoodsViewModel, foodId: Long?, barcode: String?, onClos
     if (!loaded) { EditorPlaceholder("Edit food", onClose); return }
     val base = original ?: vm.newFood(barcode)
     var confirmDelete by remember { mutableStateOf(false) }
+    // Saved from "Add" and waiting to be logged; saveable so a rotation can't lead to saving it twice.
+    var savedId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var saving by remember { mutableStateOf(false) }
+    var toLog by remember { mutableStateOf<FoodEntity?>(null) }
+    LaunchedEffect(savedId) { toLog = savedId?.let { vm.food(it) } }
     val aiHelp by vm.aiHelp.collectAsStateWithLifecycle()
-    DisposableEffect(Unit) { onDispose { vm.resetAiHelp() } }
+    val aiPhoto by vm.aiPhoto.collectAsStateWithLifecycle()
+    val aiPhotoLoading by vm.aiPhotoLoading.collectAsStateWithLifecycle()
+    val activity = LocalContext.current.findActivity()
+    // A rotation keeps a running AI request (a photo would otherwise have to be taken again).
+    DisposableEffect(Unit) { onDispose { if (activity?.isChangingConfigurations != true) vm.closeAiHelp() } }
     FoodEditorContent(
         initial = base,
         isNew = original == null,
         onClose = onClose,
-        onSave = { vm.saveFood(it) { onClose() } },
+        onSave = { food ->
+            if (!saving && savedId == null) {
+                saving = true
+                vm.saveFood(food) { id -> saving = false; if (logTo == null) onClose() else savedId = id }
+            }
+        },
         onDelete = { confirmDelete = true },
         aiHelp = aiHelp,
         onAskAi = vm::askFoodAi,
         onAiDone = vm::resetAiHelp,
+        onReadLabel = vm::readLabel,
+        scanLabelOnOpen = scanLabel,
+        aiPhoto = aiPhoto,
+        onAttachAiPhoto = vm::attachAiPhoto,
+        onRemoveAiPhoto = vm::clearAiPhoto,
+        aiPhotoLoading = aiPhotoLoading,
     )
+    // Saved from "Add": log it right away (dismissing keeps it in My foods without logging).
+    val log = logTo
+    toLog?.let { f ->
+        if (log != null) PortionDialog(
+            food = f,
+            slot = log.second,
+            confirmLabel = "Add",
+            onDismiss = { toLog = null; savedId = null; onClose() },
+            onConfirm = { amount, unit, s -> vm.logFood(log.first, s, f, amount, unit); toLog = null; savedId = null; onClose() },
+        )
+    }
     if (confirmDelete && original != null) {
         AlertDialog(
             onDismissRequest = { confirmDelete = false },
@@ -559,6 +614,13 @@ fun FoodEditorContent(
     /** Description and "per 100 g" basis; null hides the AI card. */
     onAskAi: ((String, Boolean) -> Unit)? = null,
     onAiDone: () -> Unit = {},
+    /** Reads a nutrition-label image (uri, camera file to delete, hint); null hides the label card. */
+    onReadLabel: ((Uri, File?, String) -> Unit)? = null,
+    scanLabelOnOpen: Boolean = false,
+    aiPhoto: String? = null,
+    onAttachAiPhoto: ((Uri, File?) -> Unit)? = null,
+    onRemoveAiPhoto: () -> Unit = {},
+    aiPhotoLoading: Boolean = false,
 ) {
     var name by rememberSaveable { mutableStateOf(initial.name) }
     var brand by rememberSaveable { mutableStateOf(initial.brand) }
@@ -576,18 +638,24 @@ fun FoodEditorContent(
     val resolvedKcal = kcal.toAmount()?.takeIf { it > 0 } ?: macroKcal
     val valid = name.isNotBlank() && resolvedKcal > 0
     var aiNote by rememberSaveable { mutableStateOf("") }
+    var labelNote by rememberSaveable { mutableStateOf("") }
     // A finished AI answer fills the form once; everything stays editable before saving.
     LaunchedEffect(aiHelp) {
         val r = aiHelp as? AiHelpState.Food ?: return@LaunchedEffect
         val sg = r.suggestion
-        if (name.isBlank() || isNew) name = sg.name
+        // A described food's name comes back cleaned up; a label keeps the name you typed.
+        if (sg.name.isNotBlank() && (name.isBlank() || (isNew && !r.fromLabel))) name = sg.name
         if (sg.brand.isNotBlank() && brand.isBlank()) brand = sg.brand
         per100 = sg.per100g
         if (sg.servingLabel.isNotBlank()) servingLabel = sg.servingLabel
         sg.servingGrams?.let { servingGrams = it.toField() }
         kcal = sg.nutrients.kcal.toField(); p = sg.nutrients.protein.toField(); c = sg.nutrients.carbs.toField(); f = sg.nutrients.fat.toField()
         fiber = sg.nutrients.fiber.toField(); sugar = sg.nutrients.sugar.toField(); sodium = sg.nutrients.sodiumMg.toField()
-        aiNote = listOf("Filled in by ${r.providerLabel}. Check the values before saving.", sg.notes).filter { it.isNotBlank() }.joinToString(" ")
+        val note = listOf(
+            "${if (r.fromLabel) "Read from the label" else "Filled in"} by ${r.providerLabel}. Check the values before saving.",
+            sg.notes,
+        ).filter { it.isNotBlank() }.joinToString(" ")
+        if (r.fromLabel) { labelNote = note; aiNote = "" } else { aiNote = note; labelNote = "" }
         onAiDone()
     }
 
@@ -606,14 +674,28 @@ fun FoodEditorContent(
             Modifier.padding(pad).padding(16.dp).verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            if (onReadLabel != null) {
+                LabelPhotoCard(
+                    state = aiHelp,
+                    note = labelNote,
+                    scanOnOpen = scanLabelOnOpen,
+                    onImage = { uri, captured -> onReadLabel(uri, captured, listOf(name, brand).filter { it.isNotBlank() }.joinToString(", ")) },
+                    onCancel = onAiDone,
+                )
+            }
             if (onAskAi != null) {
                 AiHelpCard(
-                    hint = "Describe the food, e.g. \"Costco rotisserie chicken, skin on\", or paste label values",
+                    hint = if (aiPhoto != null) "Optional notes, e.g. \"homemade, about 300 g\""
+                    else "Describe the food, e.g. \"Costco rotisserie chicken, skin on\", or paste label values",
                     initial = if (isNew) "" else listOf(initial.name, initial.brand).filter { it.isNotBlank() }.joinToString(", "),
                     state = aiHelp,
                     note = aiNote,
                     onAsk = { onAskAi(it, per100) },
                     onCancel = onAiDone,
+                    photo = aiPhoto,
+                    onAttachPhoto = onAttachAiPhoto,
+                    onRemovePhoto = onRemoveAiPhoto,
+                    photoLoading = aiPhotoLoading,
                 )
             }
             OutlinedTextField(name, { name = it }, label = { Text("Name") }, singleLine = true, modifier = Modifier.fillMaxWidth().testTag("food_name"))
@@ -696,7 +778,10 @@ fun MealEditorScreen(vm: FoodsViewModel, mealId: Long?, onClose: () -> Unit) {
     val search by vm.search.collectAsStateWithLifecycle()
     val foods by vm.foods.collectAsStateWithLifecycle()
     val aiHelp by vm.aiHelp.collectAsStateWithLifecycle()
-    DisposableEffect(Unit) { onDispose { vm.resetAiHelp() } }
+    val aiPhoto by vm.aiPhoto.collectAsStateWithLifecycle()
+    val aiPhotoLoading by vm.aiPhotoLoading.collectAsStateWithLifecycle()
+    val activity = LocalContext.current.findActivity()
+    DisposableEffect(Unit) { onDispose { if (activity?.isChangingConfigurations != true) vm.closeAiHelp() } }
     MealEditorContent(
         initial = original,
         items = vm.mealDraft,
@@ -710,6 +795,10 @@ fun MealEditorScreen(vm: FoodsViewModel, mealId: Long?, onClose: () -> Unit) {
         aiHelp = aiHelp,
         onAskAi = vm::askMealAi,
         onAiDone = vm::resetAiHelp,
+        aiPhoto = aiPhoto,
+        onAttachAiPhoto = vm::attachAiPhoto,
+        onRemoveAiPhoto = vm::clearAiPhoto,
+        aiPhotoLoading = aiPhotoLoading,
     )
     if (confirmDelete && original != null) {
         AlertDialog(
@@ -739,6 +828,10 @@ fun MealEditorContent(
     /** Description and "makes servings"; null hides the AI card. */
     onAskAi: ((String, Double?) -> Unit)? = null,
     onAiDone: () -> Unit = {},
+    aiPhoto: String? = null,
+    onAttachAiPhoto: ((Uri, File?) -> Unit)? = null,
+    onRemoveAiPhoto: () -> Unit = {},
+    aiPhotoLoading: Boolean = false,
 ) {
     var name by rememberSaveable { mutableStateOf(initial?.meal?.name.orEmpty()) }
     var servings by rememberSaveable { mutableStateOf(fmt(initial?.meal?.servings ?: 1.0)) }
@@ -792,12 +885,17 @@ fun MealEditorContent(
                 if (onAskAi != null) {
                     item {
                         AiHelpCard(
-                            hint = "Describe the meal, e.g. \"chicken burrito bowl with guacamole, large\" or a recipe",
+                            hint = if (aiPhoto != null) "Optional notes, e.g. \"cooked in olive oil, large plate\""
+                            else "Describe the meal, e.g. \"chicken burrito bowl with guacamole, large\" or a recipe",
                             initial = "",
                             state = aiHelp,
                             note = aiNote,
                             onAsk = { onAskAi(it, servings.toAmount()?.takeIf { s -> s > 0 }) },
                             onCancel = onAiDone,
+                            photo = aiPhoto,
+                            onAttachPhoto = onAttachAiPhoto,
+                            onRemovePhoto = onRemoveAiPhoto,
+                            photoLoading = aiPhotoLoading,
                         )
                     }
                 }
@@ -972,12 +1070,29 @@ private fun ItemValuesDialog(initial: MealItemEntity?, onDismiss: () -> Unit, on
 
 /** "Describe it and let AI fill it in", shown at the top of the food and meal editors. */
 @Composable
-fun AiHelpCard(hint: String, initial: String, state: AiHelpState, note: String, onAsk: (String) -> Unit, onCancel: () -> Unit) {
+fun AiHelpCard(
+    hint: String,
+    initial: String,
+    state: AiHelpState,
+    note: String,
+    onAsk: (String) -> Unit,
+    onCancel: () -> Unit,
+    /** Path of the attached photo (sent with the description). */
+    photo: String? = null,
+    /** Attaches a photo (uri, camera file to delete); null hides the photo buttons. */
+    onAttachPhoto: ((Uri, File?) -> Unit)? = null,
+    onRemovePhoto: () -> Unit = {},
+    /** A new photo is still being prepared. */
+    photoLoading: Boolean = false,
+) {
+    val state = state.takeUnless { it.isFromLabel } ?: AiHelpState.Idle
     var text by rememberSaveable { mutableStateOf(initial) }
-    var open by rememberSaveable { mutableStateOf(false) }
+    var open by rememberSaveable { mutableStateOf(photo != null) }
+    val source = onAttachPhoto?.let { attach -> rememberPhotoSource { uri, file -> open = true; attach(uri, file) } }
+    val loading = state is AiHelpState.Loading
     SectionCard(
         title = "Fill in with AI",
-        subtitle = if (open) null else "Describe it and your AI estimates the values",
+        subtitle = if (open) null else if (onAttachPhoto != null) "Describe it or take a photo, and your AI estimates the values" else "Describe it and your AI estimates the values",
         modifier = Modifier.testTag("ai_help_card"),
         trailing = { if (!open) TextButton(onClick = { open = true }, modifier = Modifier.testTag("ai_help_open")) { Text("Use AI") } },
     ) {
@@ -988,17 +1103,129 @@ fun AiHelpCard(hint: String, initial: String, state: AiHelpState, note: String, 
                 minLines = 2,
                 modifier = Modifier.fillMaxWidth().testTag("ai_help_text"),
             )
+            if (source != null) {
+                if (photo != null) {
+                    Box {
+                        PhotoPreview(photo, Modifier.testTag("ai_photo_preview"), maxHeight = 180.dp)
+                        if (!loading) TextButton(onClick = onRemovePhoto, modifier = Modifier.align(Alignment.TopEnd).testTag("ai_photo_remove")) { Text("Remove") }
+                    }
+                }
+                if (!loading) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = source::capture, modifier = Modifier.weight(1f).testTag("ai_photo_take")) { Text(if (photo == null) "Take photo" else "Retake") }
+                    OutlinedButton(onClick = source::pick, modifier = Modifier.weight(1f).testTag("ai_photo_pick")) { Text("From gallery") }
+                }
+                if (photoLoading) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.testTag("ai_photo_loading")) {
+                    CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                    Text("Preparing the photo…", style = MaterialTheme.typography.bodySmall)
+                }
+                source.error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+            }
             when (state) {
                 is AiHelpState.Loading -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
                     Text(if (state.chars > 0) "Thinking… ${state.chars} characters" else "Asking your AI…", modifier = Modifier.weight(1f))
                     TextButton(onClick = onCancel) { Text("Stop") }
                 }
-                else -> Button(onClick = { onAsk(text) }, enabled = text.isNotBlank(), modifier = Modifier.fillMaxWidth().testTag("ai_help_ask")) { Text("Fill in") }
+                else -> Button(onClick = { onAsk(text) }, enabled = (text.isNotBlank() || photo != null) && !photoLoading, modifier = Modifier.fillMaxWidth().testTag("ai_help_ask")) {
+                    Text(if (photo != null) "Fill in from photo" else "Fill in")
+                }
             }
             if (state is AiHelpState.Error) Text(state.message, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("ai_help_error"))
         }
         if (note.isNotBlank()) Text(note, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.testTag("ai_help_note"))
+    }
+}
+
+private tailrec fun Context.findActivity(): android.app.Activity? = when (this) {
+    is android.app.Activity -> this
+    is android.content.ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
+
+private val AiHelpState.isFromLabel: Boolean
+    get() = (this as? AiHelpState.Loading)?.fromLabel == true || (this as? AiHelpState.Error)?.fromLabel == true
+
+/** Camera and gallery launchers that hand back an image: (uri, the camera's own file to delete or null). */
+class PhotoSource internal constructor(private val onCapture: () -> Unit, private val onPick: () -> Unit, private val errorState: androidx.compose.runtime.State<String?>) {
+    fun capture() = onCapture()
+    fun pick() = onPick()
+    /** Set when no camera app could be opened. */
+    val error: String? get() = errorState.value
+}
+
+@Composable
+fun rememberPhotoSource(onImage: (Uri, File?) -> Unit): PhotoSource {
+    val context = LocalContext.current
+    // The camera app's output file; saveable so the result still arrives after process death.
+    var pending by rememberSaveable { mutableStateOf<String?>(null) }
+    val error = remember { mutableStateOf<String?>(null) }
+    val takePicture = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
+        val file = pending?.let(::File) ?: return@rememberLauncherForActivityResult
+        pending = null
+        if (ok && file.exists() && file.length() > 0L) onImage(Uri.fromFile(file), file) else file.delete()
+    }
+    val pickPhoto = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri -> uri?.let { error.value = null; onImage(it, null) } }
+    return remember(takePicture, pickPhoto, context) {
+        PhotoSource(
+            onCapture = {
+                error.value = null
+                pending?.let { File(it).delete() } // a capture that never reported back
+                val file = Photos.newCaptureFile(context)
+                pending = file.absolutePath
+                try {
+                    takePicture.launch(FileProvider.getUriForFile(context, "${context.packageName}.files", file))
+                } catch (e: Exception) {
+                    pending = null
+                    file.delete()
+                    error.value = if (e is android.content.ActivityNotFoundException) "No camera app found. Pick a photo from the gallery instead."
+                    else "Couldn't open the camera: ${e.message ?: e.javaClass.simpleName}"
+                }
+            },
+            onPick = {
+                error.value = null
+                try {
+                    pickPhoto.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                } catch (e: android.content.ActivityNotFoundException) {
+                    error.value = "No photo picker found on this device."
+                }
+            },
+            errorState = error,
+        )
+    }
+}
+
+/**
+ * "Photograph the nutrition facts table": the image model copies the printed values into the food editor.
+ * [scanOnOpen] opens the camera once when the editor first shows (not again after rotation).
+ */
+@Composable
+fun LabelPhotoCard(state: AiHelpState, note: String, scanOnOpen: Boolean, onImage: (Uri, File?) -> Unit, onCancel: () -> Unit) {
+    val source = rememberPhotoSource(onImage)
+    val cameraError = source.error
+    var autoOpened by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(Unit) { if (scanOnOpen && !autoOpened) { autoOpened = true; source.capture() } }
+
+    val loading = (state as? AiHelpState.Loading)?.takeIf { it.fromLabel }
+    val error = (state as? AiHelpState.Error)?.takeIf { it.fromLabel }?.message ?: cameraError
+    SectionCard(
+        title = "Nutrition label",
+        subtitle = "Photograph the nutrition facts table and AI copies its values",
+        modifier = Modifier.testTag("label_card"),
+    ) {
+        if (loading != null) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.testTag("label_loading")) {
+                CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                Text(if (loading.chars > 0) "Reading the label… ${loading.chars} characters" else "Reading the label…", modifier = Modifier.weight(1f))
+                TextButton(onClick = onCancel) { Text("Stop") }
+            }
+        } else {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = source::capture, modifier = Modifier.weight(1f).testTag("label_take")) { Text("Take photo") }
+                OutlinedButton(onClick = source::pick, modifier = Modifier.weight(1f).testTag("label_pick")) { Text("From gallery") }
+            }
+        }
+        error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("label_error")) }
+        if (note.isNotBlank() && loading == null) Text(note, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.testTag("label_note"))
     }
 }
 

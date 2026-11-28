@@ -11,6 +11,8 @@ import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ActivityScenario
@@ -82,14 +84,34 @@ class AppFlowTest {
         rule.onNodeWithTag("meal_editor_list").performScrollToNode(hasTestTag("meal_save"))
         rule.onNodeWithTag("meal_save").performClick()
 
-        // Back in the list: log it for today.
-        rule.waitUntilAtLeastOneExists(hasText("Breakfast bowl"), 5_000)
+        // Back in the list: log it for today. (Waiting for "Breakfast bowl" alone could match the editor's name field.)
+        rule.waitUntilAtLeastOneExists(hasText("Log"), 5_000)
         rule.onNodeWithText("Log").performClick()
         rule.onNodeWithTag("meal_log_confirm").performClick()
 
         rule.onNodeWithTag("tab_TODAY").performClick()
         rule.waitUntilAtLeastOneExists(hasText("Breakfast bowl"), 5_000)
         rule.onNodeWithTag("kcal_eaten").assertTextEquals("180")
+    }
+
+    @Test fun foodCreatedFromAddScreenIsLoggedAfterSaving() {
+        rule.onNodeWithTag("fab_add").performClick()
+        rule.onNodeWithTag("add_mode_LABEL").assertExists() // opens the camera, so not clicked here
+        rule.onNodeWithTag("add_mode_SEARCH").performClick()
+        rule.onNodeWithText("My foods").performClick()
+        rule.onNodeWithTag("add_from_label").assertExists()
+        rule.onNodeWithTag("add_new_food").performClick()
+        rule.onNodeWithTag("label_card").assertExists()
+        rule.onNodeWithTag("food_name").performScrollTo().performTextInput("Oat bar")
+        rule.onNodeWithTag("food_kcal").performScrollTo().performTextInput("400")
+        rule.onNodeWithTag("food_save").performScrollTo().performClick()
+
+        // Saved, then offered for logging to the meal the add screen was opened for.
+        rule.waitUntilAtLeastOneExists(hasTestTag("portion_confirm"), 5_000)
+        rule.onNodeWithTag("portion_amount").performTextReplacement("50")
+        rule.onNodeWithTag("portion_confirm").performClick()
+        rule.waitUntilAtLeastOneExists(hasText("Oat bar"), 5_000)
+        rule.onNodeWithTag("kcal_eaten").assertTextEquals("200")
     }
 
     /** [slot]: pick the meal explicitly; by default quick add uses the meal for the current time. */

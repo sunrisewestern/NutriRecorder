@@ -46,8 +46,12 @@ object Photos {
     fun newCaptureFile(context: Context): File =
         File(File(context.cacheDir, "captures").apply { mkdirs() }, "${UUID.randomUUID()}.jpg")
 
-    /** Decodes [uri] (camera file or picked photo), downscales it and writes a JPEG in [dir]. */
-    suspend fun normalize(context: Context, uri: Uri): File = withContext(Dispatchers.IO) {
+    /** A downscaled copy that is only sent to the AI and then deleted (nutrition labels). */
+    fun newTempFile(context: Context): File =
+        File(File(context.cacheDir, "ai_images").apply { mkdirs() }, "${UUID.randomUUID()}.jpg")
+
+    /** Decodes [uri] (camera file or picked photo), downscales it and writes a JPEG to [out] (default: in [dir]). */
+    suspend fun normalize(context: Context, uri: Uri, out: File = newFile(context)): File = withContext(Dispatchers.IO) {
         val bmp = runCatching {
             ImageDecoder.decodeBitmap(ImageDecoder.createSource(context.contentResolver, uri)) { decoder, info, _ ->
                 val (w, h) = info.size.width to info.size.height
@@ -56,7 +60,6 @@ object Photos {
                 decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
             }
         }.getOrElse { throw IllegalArgumentException("Couldn't read that image.") }
-        val out = newFile(context)
         try {
             val ok = out.outputStream().use { bmp.compress(Bitmap.CompressFormat.JPEG, 85, it) }
             if (!ok) throw IllegalStateException("Couldn't save the photo.")

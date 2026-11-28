@@ -161,14 +161,14 @@ fun PhotoScreen(vm: PhotoViewModel, day: LocalDate, slot: MealSlot, onClose: () 
 }
 
 @Composable
-private fun PhotoPreview(path: String) {
+fun PhotoPreview(path: String, modifier: Modifier = Modifier, maxHeight: androidx.compose.ui.unit.Dp = 260.dp) {
     val bmp = remember(path) {
         runCatching { BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = 2 })?.asImageBitmap() }.getOrNull()
     }
     if (bmp != null) {
         Image(
             bmp, contentDescription = "Food photo", contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxWidth().heightIn(max = 260.dp).clip(RoundedCornerShape(16.dp)),
+            modifier = modifier.fillMaxWidth().heightIn(max = maxHeight).clip(RoundedCornerShape(16.dp)),
         )
     }
 }

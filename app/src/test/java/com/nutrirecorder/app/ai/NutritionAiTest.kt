@@ -132,4 +132,74 @@ class NutritionAiTest {
     fun mealWithoutItemsIsAnError() {
         NutritionAi.parseMeal("""{"name":"x","items":[]}""")
     }
+
+    // ---- Foods and meals from a photo ----
+
+    @Test fun photoPromptsAskAboutTheAttachedPhotoAndKeepNotes() {
+        val food = NutritionAi.foodPrompt("", per100g = false, photo = true)
+        assertTrue("attached photo" in food)
+        assertTrue("portion shown in the photo" in food)
+        assertFalse("Notes from the person" in food)
+        assertTrue("Notes from the person (trust these over the photo): homemade" in NutritionAi.foodPrompt("homemade", per100g = true, photo = true))
+        val meal = NutritionAi.mealPrompt("large plate", null, photo = true)
+        assertTrue("attached photo" in meal)
+        assertTrue("large plate" in meal)
+        // Text requests are unchanged.
+        assertTrue(NutritionAi.foodPrompt("oats", per100g = true).startsWith("Fill in the nutrition for this food: oats"))
+    }
+
+    // ---- Nutrition label photos ----
+
+    @Test fun labelConvertsKilojoulesAndSaltAndKeepsNameEmpty() {
+        val s = NutritionAi.parseLabel(
+            """```json
+            {"name":"","brand":"","per":"100g","serving_label":"1 bar","serving_grams":"40 g","energy_kj":1700,
+             "protein_g":"8 g","carbs_g":60,"fat_g":15,"sugar_g":20,"salt_g":0.3,"notes":"Used the per 100 g column."}
+            ```""",
+        )
+        assertEquals("", s.name)
+        assertTrue(s.per100g)
+        assertEquals("1 bar", s.servingLabel)
+        assertEquals(40.0, s.servingGrams!!, 0.0)
+        assertEquals(1700 / 4.184, s.nutrients.kcal, 0.01)
+        assertEquals(8.0, s.nutrients.protein, 0.0)
+        assertEquals(120.0, s.nutrients.sodiumMg!!, 0.001)
+        assertNull(s.nutrients.fiber)
+        assertEquals("Used the per 100 g column.", s.notes)
+    }
+
+    @Test fun labelPerServingWithPrintedKcalWins() {
+        val s = NutritionAi.parseLabel(
+            """{"name":"Granola","brand":"Acme","per":"serving","serving_label":"2/3 cup","serving_grams":55,"kcal":230,
+               "energy_kj":999,"protein_g":5,"carbs_g":37,"fat_g":8,"fiber_g":4,"sodium_mg":160,"salt_g":9}""",
+        )
+        assertEquals("Granola", s.name)
+        assertEquals("Acme", s.brand)
+        assertFalse(s.per100g)
+        assertEquals(230.0, s.nutrients.kcal, 0.0)
+        assertEquals(160.0, s.nutrients.sodiumMg!!, 0.0)
+        assertEquals(4.0, s.nutrients.fiber!!, 0.0)
+    }
+
+    @Test fun labelErrorExplainsWhatThePhotoShows() {
+        val e = runCatching { NutritionAi.parseLabel("""{"error":"a photo of a cat"}""") }.exceptionOrNull()
+        assertTrue(e is LlmException)
+        assertTrue(e!!.message!!.contains("a photo of a cat"))
+    }
+
+    @Test fun labelZeroKcalAndSodiumPlaceholdersUseKilojoulesAndSalt() {
+        val s = NutritionAi.parseLabel("""{"per":"100g","kcal":0,"energy_kj":837,"sodium_mg":0,"salt_g":1.2,"protein_g":5,"carbs_g":30,"fat_g":2}""")
+        assertEquals(837 / 4.184, s.nutrients.kcal, 0.01)
+        assertEquals(480.0, s.nutrients.sodiumMg!!, 0.001)
+    }
+
+    @Test fun labelErrorWinsOverNullValues() {
+        val e = runCatching { NutritionAi.parseLabel("""{"error":"label too blurry","kcal":null,"protein_g":null}""") }.exceptionOrNull()
+        assertTrue(e!!.message!!.contains("label too blurry"))
+    }
+
+    @Test(expected = LlmException::class)
+    fun labelWithoutJsonIsAnError() {
+        NutritionAi.parseLabel("I can't see a label here.")
+    }
 }

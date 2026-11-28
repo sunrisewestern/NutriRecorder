@@ -54,13 +54,21 @@ private enum class Tab(val label: String, val icon: ImageVector) {
 sealed class Overlay {
     data class AddFood(val day: LocalDate, val slot: MealSlot, val mode: AddMode) : Overlay()
     data class Photo(val day: LocalDate, val slot: MealSlot) : Overlay()
-    data class FoodEditor(val foodId: Long?, val barcode: String?) : Overlay()
+    /** [logDay]/[logSlot]: opened from "Add", so the saved food is logged there; [label]: start with the label camera. */
+    data class FoodEditor(
+        val foodId: Long?,
+        val barcode: String?,
+        val logDay: LocalDate? = null,
+        val logSlot: MealSlot? = null,
+        val label: Boolean = false,
+    ) : Overlay()
     data class MealEditor(val mealId: Long?) : Overlay()
 
     fun encode(): String = when (this) {
         is AddFood -> "add|$day|${slot.name}|${mode.name}"
         is Photo -> "photo|$day|${slot.name}"
-        is FoodEditor -> "food|${foodId ?: ""}|${barcode ?: ""}"
+        // Barcode last: a CODE_128 value may contain '|'.
+        is FoodEditor -> "food|${foodId ?: ""}|${logDay ?: ""}|${logSlot?.name ?: ""}|$label|${barcode ?: ""}"
         is MealEditor -> "meal|${mealId ?: ""}"
     }
 
@@ -70,7 +78,15 @@ sealed class Overlay {
             when (p[0]) {
                 "add" -> AddFood(LocalDate.parse(p[1]), MealSlot.valueOf(p[2]), AddMode.valueOf(p[3]))
                 "photo" -> Photo(LocalDate.parse(p[1]), MealSlot.valueOf(p[2]))
-                "food" -> FoodEditor(p[1].toLongOrNull(), p[2].ifBlank { null })
+                "food" -> s.split('|', limit = 6).let { f ->
+                    FoodEditor(
+                        foodId = f[1].toLongOrNull(),
+                        barcode = f[5].ifBlank { null },
+                        logDay = f[2].ifBlank { null }?.let(LocalDate::parse),
+                        logSlot = f[3].ifBlank { null }?.let(MealSlot::valueOf),
+                        label = f[4] == "true",
+                    )
+                }
                 "meal" -> MealEditor(p[1].toLongOrNull())
                 else -> null
             }
@@ -110,7 +126,11 @@ fun AppRoot(
     when (val o = overlay) {
         is Overlay.AddFood -> {
             BackHandler { overlay = null }
-            AddFoodScreen(foodsVm, o.day, o.slot, o.mode, onClose = { overlay = null }, onCreateFood = { overlay = Overlay.FoodEditor(null, it) })
+            AddFoodScreen(
+                foodsVm, o.day, o.slot, o.mode,
+                onClose = { overlay = null },
+                onCreateFood = { barcode, label -> overlay = Overlay.FoodEditor(null, barcode, o.day, o.slot, label) },
+            )
             return
         }
         is Overlay.Photo -> {
@@ -119,7 +139,12 @@ fun AppRoot(
         }
         is Overlay.FoodEditor -> {
             BackHandler { overlay = null }
-            FoodEditorScreen(foodsVm, o.foodId, o.barcode, onClose = { overlay = null })
+            FoodEditorScreen(
+                foodsVm, o.foodId, o.barcode,
+                onClose = { overlay = null },
+                logTo = if (o.logDay != null && o.logSlot != null) o.logDay to o.logSlot else null,
+                scanLabel = o.label,
+            )
             return
         }
         is Overlay.MealEditor -> {
@@ -131,10 +156,11 @@ fun AppRoot(
     }
 
     fun openAdd(slot: MealSlot, mode: AddMode) {
-        overlay = if (mode == AddMode.PHOTO) {
-            photoVm.refreshProvider()
-            Overlay.Photo(day, slot)
-        } else Overlay.AddFood(day, slot, mode)
+        overlay = when (mode) {
+            AddMode.PHOTO -> { photoVm.refreshProvider(); Overlay.Photo(day, slot) }
+            AddMode.LABEL -> Overlay.FoodEditor(null, null, day, slot, label = true)
+            else -> Overlay.AddFood(day, slot, mode)
+        }
     }
 
     var addSheet by remember { mutableStateOf(false) }

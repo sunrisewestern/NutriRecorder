@@ -7,6 +7,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.assertTextContains
@@ -356,6 +360,126 @@ class ScreensTest {
         rule.onNodeWithTag("food_kcal").assertTextContains("73")
         rule.onNodeWithTag("food_protein").assertTextContains("9.9")
         rule.onNodeWithTag("ai_help_note").assertTextContains("Test AI", substring = true)
+    }
+
+    @Test fun foodEditorFillsFromNutritionLabel() {
+        var ai by mutableStateOf<AiHelpState>(AiHelpState.Idle)
+        var done = 0
+        rule.setContent {
+            NutriRecorderTheme {
+                FoodEditorContent(
+                    initial = FoodEntity(name = "", source = FoodSource.CUSTOM, nutrients = Nutrients()),
+                    isNew = true, onClose = {}, onSave = {}, onDelete = {},
+                    aiHelp = ai, onAskAi = { _, _ -> }, onAiDone = { done++; ai = AiHelpState.Idle },
+                    onReadLabel = { _, _, _ -> },
+                )
+            }
+        }
+        rule.onNodeWithTag("label_take").assertIsDisplayed()
+        rule.onNodeWithTag("label_pick").assertIsDisplayed()
+        rule.onNodeWithTag("food_name").performTextInput("Oat bar")
+
+        // A running label read shows on the label card only.
+        rule.onNodeWithTag("ai_help_open").performClick()
+        ai = AiHelpState.Loading(120, fromLabel = true)
+        rule.onNodeWithTag("label_loading").assertIsDisplayed()
+        rule.onNodeWithTag("ai_help_ask").assertExists()
+
+        ai = AiHelpState.Error("No nutrition table found: a photo of a cat", fromLabel = true)
+        rule.onNodeWithTag("label_error").assertTextContains("a photo of a cat", substring = true)
+        rule.onNodeWithTag("ai_help_error").assertDoesNotExist()
+        rule.onNodeWithTag("label_take").assertIsDisplayed()
+
+        // The typed name stays even when the label shows one; the printed values fill in.
+        ai = AiHelpState.Food(
+            FoodSuggestion("OATY BAR", "", false, "1 bar", 40.0, Nutrients(164.0, 3.2, 24.0, 6.0, fiber = 2.4, sugar = 8.0, sodiumMg = 48.0), "Per-serving column."),
+            "Test AI · vision",
+            fromLabel = true,
+        )
+        rule.waitForIdle()
+        assertEquals(1, done)
+        rule.onNodeWithTag("food_name").assertTextContains("Oat bar")
+        rule.onNodeWithTag("food_kcal").performScrollTo().assertTextContains("164")
+        rule.onNodeWithTag("food_fat").assertTextContains("6")
+        rule.onNodeWithTag("basis_serving").assertIsSelected()
+        rule.onNodeWithTag("label_note").assertTextContains("Read from the label by Test AI", substring = true)
+        rule.onNodeWithTag("ai_help_note").assertDoesNotExist()
+    }
+
+    /** A small real JPEG in the test app's cache, standing in for a downscaled camera photo. */
+    private fun testPhoto(): String {
+        val ctx = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().targetContext
+        val f = java.io.File(ctx.cacheDir, "screens_test_photo.jpg")
+        val bmp = android.graphics.Bitmap.createBitmap(64, 48, android.graphics.Bitmap.Config.ARGB_8888).apply { eraseColor(android.graphics.Color.rgb(200, 120, 40)) }
+        f.outputStream().use { bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 80, it) }
+        return f.absolutePath
+    }
+
+    @Test fun foodEditorAsksAiWithAPhotoAndNoDescription() {
+        val path = testPhoto()
+        var photo by mutableStateOf<String?>(null)
+        var asked: Pair<String, Boolean>? = null
+        rule.setContent {
+            NutriRecorderTheme {
+                FoodEditorContent(
+                    initial = FoodEntity(name = "", source = FoodSource.CUSTOM, nutrients = Nutrients()),
+                    isNew = true, onClose = {}, onSave = {}, onDelete = {},
+                    onAskAi = { d, per100 -> asked = d to per100 },
+                    aiPhoto = photo, onAttachAiPhoto = { _, _ -> }, onRemoveAiPhoto = { photo = null },
+                )
+            }
+        }
+        rule.onNodeWithTag("ai_help_open").performClick()
+        rule.onNodeWithTag("ai_photo_take").assertIsDisplayed()
+        rule.onNodeWithTag("ai_photo_pick").assertIsDisplayed()
+        rule.onNodeWithTag("ai_help_ask").assertIsNotEnabled() // nothing to go on yet
+
+        photo = path
+        rule.onNodeWithTag("ai_photo_preview").assertIsDisplayed()
+        rule.onNodeWithTag("ai_help_ask").assertIsEnabled().assertTextContains("Fill in from photo")
+        rule.onNodeWithTag("ai_help_ask").performClick()
+        assertEquals("" to true, asked)
+
+        rule.onNodeWithTag("ai_photo_remove").performClick()
+        rule.onNodeWithTag("ai_photo_preview").assertDoesNotExist()
+        rule.onNodeWithTag("ai_help_ask").assertIsNotEnabled()
+    }
+
+    @Test fun mealEditorBuildsIngredientsFromAPhoto() {
+        val path = testPhoto()
+        val items = mutableStateListOf<MealItemEntity>()
+        var ai by mutableStateOf<AiHelpState>(AiHelpState.Idle)
+        var asked: String? = null
+        rule.setContent {
+            NutriRecorderTheme {
+                MealEditorContent(
+                    null, items, SearchState(), emptyList(), {}, {}, {}, onSave = { _, _ -> }, onDelete = {},
+                    aiHelp = ai, onAskAi = { d, _ -> asked = d }, onAiDone = { ai = AiHelpState.Idle },
+                    aiPhoto = path, onAttachAiPhoto = { _, _ -> },
+                )
+            }
+        }
+        // With a photo attached the card is already open.
+        rule.onNodeWithTag("ai_photo_preview").assertIsDisplayed()
+        rule.onNodeWithTag("ai_help_text").performTextInput("cooked in olive oil")
+        rule.onNodeWithTag("ai_help_ask").performClick()
+        assertEquals("cooked in olive oil", asked)
+
+        ai = AiHelpState.Meal(
+            com.nutrirecorder.app.ai.MealSuggestion(
+                "Salmon rice bowl", 1.0,
+                listOf(
+                    EstimatedItem("salmon fillet", 120.0, Nutrients(250.0, 25.0, 0.0, 16.0)),
+                    EstimatedItem("white rice", 180.0, Nutrients(234.0, 4.3, 51.0, 0.5)),
+                ),
+                "Assumed one tablespoon of oil.",
+            ),
+            "Test AI · vision",
+        )
+        rule.waitForIdle()
+        assertEquals(2, items.size)
+        rule.onNodeWithTag("meal_name").assertTextContains("Salmon rice bowl")
+        rule.onNodeWithTag("meal_per_serving").assertTextContains("484", substring = true)
     }
 
     // ---- Targets: calendar, weekday plan, one day ----

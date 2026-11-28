@@ -195,11 +195,21 @@ object NutritionAi {
         and no code fences.
     """.trimIndent()
 
-    fun foodPrompt(description: String, per100g: Boolean): String = buildString {
-        appendLine("Fill in the nutrition for this food: ${description.trim()}")
+    /** [photo]: a photo of the food is attached (sent with [PHOTO_SYSTEM] to the image model). */
+    fun foodPrompt(description: String, per100g: Boolean, photo: Boolean = false): String = buildString {
+        if (photo) {
+            appendLine("Identify the food in the attached photo and fill in its nutrition.")
+            appendLine("If the photo shows packaging with a nutrition label, use the label's values.")
+            if (description.isNotBlank()) appendLine("Notes from the person (trust these over the photo): ${description.trim()}")
+        } else {
+            appendLine("Fill in the nutrition for this food: ${description.trim()}")
+        }
         appendLine(
-            if (per100g) "Give values per 100 g (per 100 ml for drinks)."
-            else "Give values per typical serving, and name the serving (e.g. \"1 cup\", \"1 bar\") with its weight in grams.",
+            when {
+                per100g -> "Give values per 100 g (per 100 ml for drinks)."
+                photo -> "Give values per serving, where one serving is the portion shown in the photo; name it (e.g. \"1 bowl\", \"1 slice\") and estimate its weight in grams from visual cues."
+                else -> "Give values per typical serving, and name the serving (e.g. \"1 cup\", \"1 bar\") with its weight in grams."
+            },
         )
         appendLine(
             """
@@ -231,8 +241,85 @@ object NutritionAi {
         )
     }
 
-    fun mealPrompt(description: String, servings: Double?): String = buildString {
-        appendLine("Build a recipe / meal from this description: ${description.trim()}")
+    // ---- Nutrition label photo ----
+
+    val LABEL_SYSTEM = """
+        You read nutrition facts panels (nutrition labels) from photos of food packaging, in any country's
+        format and language. Copy the printed numbers exactly; never estimate or round them differently.
+        Reply with JSON only, no prose and no code fences.
+    """.trimIndent()
+
+    fun labelPrompt(hint: String): String = buildString {
+        appendLine("Read the nutrition facts table in this photo.")
+        if (hint.isNotBlank()) appendLine("The person says the product is: ${hint.trim()}")
+        appendLine(
+            """
+            Rules:
+            - If the table has a "per 100 g" (or per 100 ml) column, use it and set "per" to "100g". Otherwise use the
+              per-serving column and set "per" to "serving".
+            - Always give the serving size when printed: "serving_label" as printed (e.g. "2/3 cup", "1 bar") and
+              "serving_grams" as its weight in g (or ml).
+            - Energy in kcal. If only kJ is printed, give "energy_kj" instead and leave "kcal" out.
+            - Sodium in mg. If only salt is printed, give "salt_g" instead and leave "sodium_mg" out.
+            - Carbohydrate, sugars, fibre, protein and fat in g as printed. Leave out any nutrient that isn't printed.
+            - "name" and "brand" only if they are visible in the photo or given above; otherwise "".
+            Reply with exactly this JSON shape (numbers only, no units in values):
+            {"name":"","brand":"","per":"100g","serving_label":"1 pot","serving_grams":150,"kcal":97,"protein_g":9,
+            "carbs_g":3.9,"fat_g":5,"fiber_g":0,"sugar_g":3.9,"sodium_mg":40,
+            "notes":"one short sentence, e.g. which column was used or what was hard to read"}
+            If there is no readable nutrition table in the photo, reply {"error":"what the photo shows instead"}.
+            """.trimIndent(),
+        )
+    }
+
+    /**
+     * Parses a label reading. Unlike [parseFood] the name may come back empty (labels rarely show it).
+     * Throws [LlmException] when the photo had no readable table.
+     */
+    fun parseLabel(text: String): FoodSuggestion = with(AiJson) {
+        val objs = objects(text)
+        val energyKeys = arrayOf("kcal", "calories", "energy_kcal")
+        val o = objs.firstOrNull { o -> (energyKeys + arrayOf("energy_kj", "kj", "protein_g", "carbs_g", "fat_g")).any { o.has(it) } }
+        val positiveKcal = o?.numAny(*energyKeys)?.takeIf { it > 0 }
+        val kj = o?.numAny("energy_kj", "kj")?.takeIf { it > 0 }
+        val why = objs.firstNotNullOfOrNull { it.strAny("error").ifBlank { null } }
+        if (o == null || (why != null && positiveKcal == null && kj == null)) {
+            throw LlmException(
+                if (why != null) "No nutrition table found: $why" else "The AI couldn't read a nutrition table. Try a sharper, closer photo of the label.",
+            )
+        }
+        // Models often send "kcal": 0 / "sodium_mg": 0 next to the kJ / salt they actually read.
+        if (positiveKcal == null && kj != null) { energyKeys.forEach { o.remove(it) }; o.put("kcal", kj / KJ_PER_KCAL) }
+        val salt = o.numAny("salt_g", "salt")?.takeIf { it > 0 }
+        if ((o.numAny("sodium_mg", "sodium") ?: 0.0) <= 0 && salt != null) { o.remove("sodium"); o.put("sodium_mg", salt * MG_SODIUM_PER_G_SALT) }
+        val name = o.strAny("name", "food", "item")
+        if (name.isBlank()) o.put("name", "Food")
+        val base = item(o) ?: throw LlmException("The AI couldn't read a nutrition table.")
+        if (base.nutrients.isEmpty) throw LlmException("The AI couldn't read any values from the label. Try a sharper, closer photo.")
+        val per = o.strAny("per", "basis").lowercase()
+        FoodSuggestion(
+            name = name,
+            brand = o.strAny("brand"),
+            per100g = if (per.isBlank()) true else "100" in per,
+            servingLabel = o.strAny("serving_label", "serving", "serving_name"),
+            servingGrams = o.numAny("serving_grams", "serving_g", "serving_weight_g")?.takeIf { it > 0 },
+            nutrients = base.nutrients,
+            notes = o.strAny("notes", "note"),
+        )
+    }
+
+    const val KJ_PER_KCAL = 4.184
+    /** Salt is sodium chloride; EU labels print salt = sodium × 2.5. */
+    const val MG_SODIUM_PER_G_SALT = 400.0
+
+    /** [photo]: a photo of the meal is attached (sent with [PHOTO_SYSTEM] to the image model). */
+    fun mealPrompt(description: String, servings: Double?, photo: Boolean = false): String = buildString {
+        if (photo) {
+            appendLine("Build a meal from the attached photo: identify each ingredient and estimate its amount from visual cues (plate and cutlery size, packaging, hands), counting likely cooking oil, butter and sauces.")
+            if (description.isNotBlank()) appendLine("Notes from the person (trust these over the photo): ${description.trim()}")
+        } else {
+            appendLine("Build a recipe / meal from this description: ${description.trim()}")
+        }
         if (servings != null) appendLine("It makes ${com.nutrirecorder.app.data.fmt(servings)} serving(s); list ingredient amounts for the whole recipe.")
         appendLine(
             """
