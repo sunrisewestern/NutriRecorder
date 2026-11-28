@@ -92,9 +92,11 @@ class AppFlowTest {
         rule.onNodeWithTag("kcal_eaten").assertTextEquals("180")
     }
 
-    private fun quickAdd(name: String, kcal: String) {
+    /** [slot]: pick the meal explicitly; by default quick add uses the meal for the current time. */
+    private fun quickAdd(name: String, kcal: String, slot: String? = null) {
         rule.onNodeWithTag("fab_add").performClick()
         rule.onNodeWithTag("add_mode_QUICK").performClick()
+        slot?.let { rule.onNodeWithTag("slot_$it").performClick() }
         rule.onNodeWithTag("quick_name").performTextInput(name)
         rule.onNodeWithTag("quick_kcal").performTextInput(kcal)
         rule.onNodeWithTag("quick_confirm").performClick()
@@ -113,7 +115,8 @@ class AppFlowTest {
     }
 
     @Test fun multiSelectMovesEntriesToAnotherMeal() {
-        quickAdd("Banana", "105")
+        // Not the current time's meal: between 17:00 and 21:59 that is Dinner, and moving there would be a no-op.
+        quickAdd("Banana", "105", slot = "BREAKFAST")
         rule.onNodeWithText("Banana").performTouchInput { longClick() }
         rule.onNodeWithTag("selection_count").assertTextEquals("1 selected")
         rule.onNodeWithTag("sel_move").performClick()
