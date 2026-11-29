@@ -101,7 +101,8 @@ class AppFlowTest {
         rule.onNodeWithText("My foods").performClick()
         rule.onNodeWithTag("add_from_label").assertExists()
         rule.onNodeWithTag("add_new_food").performClick()
-        rule.onNodeWithTag("label_card").assertExists()
+        rule.onNodeWithTag("ai_help_card").assertExists()
+        rule.onNodeWithTag("ai_take").assertExists() // one AI card: photos of the food or its label
         rule.onNodeWithTag("food_name").performScrollTo().performTextInput("Oat bar")
         rule.onNodeWithTag("food_kcal").performScrollTo().performTextInput("400")
         rule.onNodeWithTag("food_save").performScrollTo().performClick()

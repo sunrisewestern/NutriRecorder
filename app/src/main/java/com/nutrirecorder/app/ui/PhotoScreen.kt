@@ -10,6 +10,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -75,7 +77,7 @@ fun PhotoScreen(vm: PhotoViewModel, day: LocalDate, slot: MealSlot, onClose: () 
     var chosenSlot by rememberSaveable { mutableStateOf(slot) }
     var saveMeal by remember { mutableStateOf(false) }
 
-    val takePicture = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok -> vm.onCaptured(ok) }
+    val takePicture = rememberLauncherForActivityResult(BackCameraTakePicture()) { ok -> vm.onCaptured(ok) }
     val pickPhoto = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri -> vm.onPicked(uri) }
 
     fun close() { vm.discard(); onClose() }
@@ -89,7 +91,7 @@ fun PhotoScreen(vm: PhotoViewModel, day: LocalDate, slot: MealSlot, onClose: () 
             )
         },
     ) { pad ->
-        LazyColumn(Modifier.padding(pad).fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        LazyColumn(Modifier.padding(pad).consumeWindowInsets(pad).imePadding().fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             item {
                 if (provider == null) {
                     SectionCard("AI provider needed", subtitle = "Photo estimates use your own AI provider (Claude, GPT, Gemini, …) with a model that accepts images.") {

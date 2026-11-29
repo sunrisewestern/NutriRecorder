@@ -91,7 +91,7 @@ enum class AddMode(val label: String, val description: String) {
     MEALS("My meals", "Log a saved meal or recipe"),
     PHOTO("Photo (AI)", "Take a picture and let AI estimate it"),
     BARCODE("Scan barcode", "Look up a packaged food"),
-    LABEL("Nutrition label (AI)", "Photograph the nutrition facts and let AI read them"),
+    LABEL("New food with AI", "Photograph the food or its nutrition label; AI fills in a food to keep"),
     QUICK("Quick add", "Type calories and macros"),
 }
 

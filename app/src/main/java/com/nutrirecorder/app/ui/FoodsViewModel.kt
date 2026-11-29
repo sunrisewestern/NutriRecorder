@@ -39,14 +39,21 @@ data class SearchState(
     val submitted: String = "",
 )
 
+/** Most photos one AI request takes (label or food/meal). */
+const val MAX_AI_PHOTOS = 4
+
 /** State of "fill in with AI" in the food and meal editors. */
 sealed class AiHelpState {
     data object Idle : AiHelpState()
-    /** [fromLabel]: the request reads a nutrition-label photo (shown on the label card, not the text card). */
-    data class Loading(val chars: Int = 0, val fromLabel: Boolean = false) : AiHelpState()
-    data class Error(val message: String, val fromLabel: Boolean = false) : AiHelpState()
-    data class Food(val suggestion: com.nutrirecorder.app.ai.FoodSuggestion, val providerLabel: String, val fromLabel: Boolean = false) : AiHelpState()
-    data class Meal(val suggestion: com.nutrirecorder.app.ai.MealSuggestion, val providerLabel: String) : AiHelpState()
+    data class Loading(val chars: Int = 0) : AiHelpState()
+    data class Error(val message: String) : AiHelpState()
+    /** [adjusted]: the AI changed the values that were in the editor (rather than filling in a blank food). */
+    data class Food(val suggestion: com.nutrirecorder.app.ai.FoodSuggestion, val providerLabel: String, val adjusted: Boolean = false) : AiHelpState()
+    /**
+     * [base]: the ingredient list the AI was asked to update; the suggestion then replaces it (its items' `ref`
+     * point into [base]). Null: the suggestion's ingredients are added.
+     */
+    data class Meal(val suggestion: com.nutrirecorder.app.ai.MealSuggestion, val providerLabel: String, val base: List<MealItemEntity>? = null) : AiHelpState()
 }
 
 /** Result of a barcode lookup. */
@@ -166,144 +173,145 @@ class FoodsViewModel(app: Application) : AndroidViewModel(app) {
     private var aiJob: Job? = null
 
     /**
-     * Photo attached to "Fill in with AI" (a downscaled copy in the cache). With one, the request goes to
-     * the image model ("Food photo" task) instead of the "Food & meal help" one.
+     * Photos for one kind of AI request (downscaled copies in the cache), at most [MAX_AI_PHOTOS].
+     * Copies are sent, so removing a photo while a request runs can't break it.
      */
-    private val _aiPhoto = MutableStateFlow<String?>(null)
-    val aiPhoto: StateFlow<String?> = _aiPhoto.asStateFlow()
-    /** True while a new photo is being downscaled ("Fill in" waits for it). */
-    private val _aiPhotoLoading = MutableStateFlow(false)
-    val aiPhotoLoading: StateFlow<Boolean> = _aiPhotoLoading.asStateFlow()
-    private var attachJob: Job? = null
+    inner class AiPhotoSet(private val onError: (String) -> Unit) {
+        private val _paths = MutableStateFlow<List<String>>(emptyList())
+        val paths: StateFlow<List<String>> = _paths.asStateFlow()
+        /** Photos still being downscaled (the request waits for them). Main thread only, like [jobs]. */
+        private val _preparing = MutableStateFlow(0)
+        val preparing: StateFlow<Int> = _preparing.asStateFlow()
+        private val jobs = mutableSetOf<Job>()
 
-    /** Attaches the camera file or picked image [uri]; [captured] (the camera's full-size file) is deleted. */
-    fun attachAiPhoto(uri: android.net.Uri, captured: java.io.File?) {
-        attachJob?.cancel()
-        _aiPhotoLoading.value = true
-        attachJob = viewModelScope.launch {
+        /** Adds the camera file or picked image [uri]; [captured] (the camera's full-size file) is deleted. */
+        fun add(uri: android.net.Uri, captured: java.io.File?) {
+            if (_paths.value.size + jobs.size >= MAX_AI_PHOTOS) { captured?.delete(); return }
             val app = getApplication<Application>()
-            val out = Photos.newTempFile(app)
-            var kept = false
-            try {
-                Photos.normalize(app, uri, out)
-                dropAiPhotoFile()
-                _aiPhoto.value = out.absolutePath
-                kept = true
-            } catch (e: Exception) {
-                if (e is kotlinx.coroutines.CancellationException) throw e
-                if (_aiHelp.value !is AiHelpState.Loading) _aiHelp.value = AiHelpState.Error(e.message ?: "Couldn't read the photo")
-            } finally {
-                if (!kept) out.delete()
-                captured?.delete()
-                _aiPhotoLoading.value = false
+            val job = viewModelScope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+                val out = Photos.newTempFile(app)
+                var kept = false
+                try {
+                    Photos.normalize(app, uri, out)
+                    _paths.value = _paths.value + out.absolutePath
+                    kept = true
+                } catch (e: Exception) {
+                    if (e is kotlinx.coroutines.CancellationException) throw e
+                    onError(e.message ?: "Couldn't read the photo")
+                } finally {
+                    if (!kept) out.delete()
+                    captured?.delete()
+                    jobs -= coroutineContext[Job]!!
+                    _preparing.value = jobs.size
+                }
             }
+            jobs += job
+            _preparing.value = jobs.size
+            job.start() // lazy, so it is in [jobs] before its body can finish
+        }
+
+        fun remove(path: String) {
+            _paths.value = _paths.value - path
+            java.io.File(path).delete()
+        }
+
+        /** Also stops photos still being prepared, so they can't reappear. */
+        fun clear() {
+            jobs.forEach { it.cancel() }
+            jobs.clear()
+            _preparing.value = 0
+            _paths.value.forEach { java.io.File(it).delete() }
+            _paths.value = emptyList()
+        }
+
+        /** Copies of the photos for one request (the caller deletes them). */
+        suspend fun copies(): List<java.io.File> {
+            val files = _paths.value.map { java.io.File(it) }
+            files.filterNot { it.exists() }.takeIf { it.isNotEmpty() }?.let { gone ->
+                _paths.value = _paths.value - gone.map { it.absolutePath }.toSet()
+                throw com.nutrirecorder.app.ai.LlmException(
+                    if (gone.size == 1) "A photo is no longer there. Take it again." else "${gone.size} photos are no longer there. Take them again.",
+                )
+            }
+            val out = mutableListOf<java.io.File>()
+            try {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    files.forEach { f -> out += Photos.newTempFile(getApplication()).also { f.copyTo(it, overwrite = true) } }
+                }
+            } catch (e: Throwable) {
+                out.forEach { it.delete() }
+                throw e
+            }
+            return out
         }
     }
 
-    /** "Remove": also stops a photo still being prepared, so it can't reappear. */
-    fun clearAiPhoto() {
-        attachJob?.cancel()
-        _aiPhotoLoading.value = false
-        dropAiPhotoFile()
+    /** Photos attached to "Fill in with AI" (the food, its package or its nutrition label). */
+    val aiPhotos = AiPhotoSet { if (_aiHelp.value !is AiHelpState.Loading) _aiHelp.value = AiHelpState.Error(it) }
+
+    private suspend fun <T> withCopies(set: AiPhotoSet, block: suspend (List<java.io.File>) -> T): T {
+        val copies = set.copies()
+        try { return block(copies) } finally { copies.forEach { it.delete() } }
     }
 
-    private fun dropAiPhotoFile() {
-        _aiPhoto.value?.let { java.io.File(it).delete() }
-        _aiPhoto.value = null
+    /** Sends one "fill in" request: with the attached photos to the image model, else as text. */
+    private suspend fun describe(prompt: (photos: Int) -> String): AiService.Reply = withCopies(aiPhotos) { photos ->
+        nutri.ai.complete(
+            if (photos.isNotEmpty()) com.nutrirecorder.app.ai.AiTask.PHOTO else com.nutrirecorder.app.ai.AiTask.DESCRIBE,
+            if (photos.isNotEmpty()) com.nutrirecorder.app.ai.NutritionAi.FOOD_PHOTO_SYSTEM else com.nutrirecorder.app.ai.NutritionAi.DESCRIBE_SYSTEM,
+            prompt(photos.size),
+            photos.map { com.nutrirecorder.app.ai.MediaPart("image/jpeg", it) },
+        ) { _aiHelp.value = AiHelpState.Loading(it) }
     }
 
     /**
-     * Sends one "fill in" request: with the attached photo to the image model, else as text. The photo is
-     * sent from a copy, so removing or replacing it meanwhile can't break the request.
+     * Asks for a food's values from [description] and/or the attached photos (a nutrition label is copied).
+     * [current]: the values already in the editor, adjusted as [description] asks.
      */
-    private suspend fun describe(prompt: (photo: Boolean) -> String): AiService.Reply {
-        val attached = _aiPhoto.value?.let { java.io.File(it) }
-        if (attached != null && !attached.exists()) {
-            dropAiPhotoFile()
-            throw com.nutrirecorder.app.ai.LlmException("The photo is no longer there. Take it again.")
-        }
-        val copy = attached?.let { a ->
-            Photos.newTempFile(getApplication()).also { c ->
-                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { a.copyTo(c, overwrite = true) }
-            }
-        }
-        try {
-            return nutri.ai.complete(
-                if (copy != null) com.nutrirecorder.app.ai.AiTask.PHOTO else com.nutrirecorder.app.ai.AiTask.DESCRIBE,
-                if (copy != null) com.nutrirecorder.app.ai.NutritionAi.PHOTO_SYSTEM else com.nutrirecorder.app.ai.NutritionAi.DESCRIBE_SYSTEM,
-                prompt(copy != null),
-                listOfNotNull(copy?.let { com.nutrirecorder.app.ai.MediaPart("image/jpeg", it) }),
-            ) { _aiHelp.value = AiHelpState.Loading(it) }
-        } finally {
-            copy?.delete()
-        }
-    }
-
-    /** Asks for a food's values from [description] and/or the attached photo. */
-    fun askFoodAi(description: String, per100g: Boolean) = runAi {
-        val reply = describe { photo -> com.nutrirecorder.app.ai.NutritionAi.foodPrompt(description, per100g, photo) }
-        AiHelpState.Food(com.nutrirecorder.app.ai.NutritionAi.parseFood(reply.text, per100g), reply.providerLabel)
-    }
-
-    /** Asks for a meal's ingredients from [description] and/or the attached photo. */
-    fun askMealAi(description: String, servings: Double?) = runAi {
-        val reply = describe { photo -> com.nutrirecorder.app.ai.NutritionAi.mealPrompt(description, servings, photo) }
-        AiHelpState.Meal(com.nutrirecorder.app.ai.NutritionAi.parseMeal(reply.text), reply.providerLabel)
+    fun askFoodAi(description: String, per100g: Boolean, current: com.nutrirecorder.app.ai.FoodSuggestion? = null) = runAi {
+        val reply = describe { photos -> com.nutrirecorder.app.ai.NutritionAi.foodPrompt(description, per100g, photos, current) }
+        AiHelpState.Food(com.nutrirecorder.app.ai.NutritionAi.parseFood(reply.text, per100g), reply.providerLabel, adjusted = current != null)
     }
 
     /**
-     * Reads a nutrition-label photo with the image model ("Food photo" task). [uri] is the camera file or a
-     * picked image; [captured] (the camera's full-size file) is deleted once read. The downscaled copy sent to
-     * the AI is never kept.
+     * Asks for a meal's ingredients from [description] and/or the attached photos. With [current] ingredients
+     * the answer is the whole updated list, replacing them.
      */
-    fun readLabel(uri: android.net.Uri, captured: java.io.File?, hint: String) = runAi(fromLabel = true) {
-        val app = getApplication<Application>()
-        val image = Photos.newTempFile(app)
-        try {
-            try {
-                Photos.normalize(app, uri, image)
-            } finally {
-                captured?.delete()
-            }
-            val reply = nutri.ai.complete(
-                com.nutrirecorder.app.ai.AiTask.PHOTO,
-                com.nutrirecorder.app.ai.NutritionAi.LABEL_SYSTEM,
-                com.nutrirecorder.app.ai.NutritionAi.labelPrompt(hint),
-                listOf(com.nutrirecorder.app.ai.MediaPart("image/jpeg", image)),
-            ) { _aiHelp.value = AiHelpState.Loading(it, fromLabel = true) }
-            AiHelpState.Food(com.nutrirecorder.app.ai.NutritionAi.parseLabel(reply.text), reply.providerLabel, fromLabel = true)
-        } finally {
-            image.delete()
+    fun askMealAi(description: String, servings: Double?, name: String = "", current: List<MealItemEntity> = emptyList()) = runAi {
+        val base = current.toList().takeIf { it.isNotEmpty() }
+        val now = base?.let { items ->
+            com.nutrirecorder.app.ai.MealSuggestion(name, servings ?: 1.0, items.map { com.nutrirecorder.app.ai.EstimatedItem(it.name, it.grams, it.nutrients) }, "")
         }
+        val reply = describe { photos -> com.nutrirecorder.app.ai.NutritionAi.mealPrompt(description, servings, photos, now) }
+        AiHelpState.Meal(com.nutrirecorder.app.ai.NutritionAi.parseMeal(reply.text), reply.providerLabel, base)
     }
 
-    private fun runAi(fromLabel: Boolean = false, block: suspend () -> AiHelpState) {
+    private fun runAi(block: suspend () -> AiHelpState) {
         aiJob?.cancel()
         aiJob = viewModelScope.launch {
-            _aiHelp.value = AiHelpState.Loading(fromLabel = fromLabel)
+            _aiHelp.value = AiHelpState.Loading()
             _aiHelp.value = runCatching { block() }.getOrElse { e ->
                 if (e is kotlinx.coroutines.CancellationException) throw e
-                AiHelpState.Error(e.message ?: e.javaClass.simpleName, fromLabel)
+                AiHelpState.Error(e.message ?: e.javaClass.simpleName)
             }
         }
     }
 
-    /** Cancels a running request or clears its result (call after applying it; an applied result also drops its photo). */
+    /** Cancels a running request or clears its result (call after applying it; an applied result also drops its photos). */
     fun resetAiHelp() {
-        // A label reading has its own photo; the attached one belongs to "Fill in with AI".
-        val applied = _aiHelp.value.let { (it is AiHelpState.Food && !it.fromLabel) || it is AiHelpState.Meal }
+        val applied = _aiHelp.value is AiHelpState.Food || _aiHelp.value is AiHelpState.Meal
         aiJob?.cancel()
         _aiHelp.value = AiHelpState.Idle
-        if (applied) clearAiPhoto()
+        if (applied) aiPhotos.clear()
     }
 
-    /** Leaving an editor: stops any request and deletes the attached photo. */
+    /** Leaving an editor: stops any request and deletes the attached photos. */
     fun closeAiHelp() {
         resetAiHelp()
-        clearAiPhoto()
+        aiPhotos.clear()
     }
 
-    override fun onCleared() { dropAiPhotoFile() }
+    override fun onCleared() { aiPhotos.clear() }
 
     /** A blank custom food, optionally for a scanned barcode nobody knew. */
     fun newFood(barcode: String? = null) = FoodEntity(name = "", source = FoodSource.CUSTOM, sourceId = barcode, nutrients = com.nutrirecorder.app.data.Nutrients())

@@ -1,5 +1,6 @@
 package com.nutrirecorder.app.ai
 
+import com.nutrirecorder.app.data.Nutrients
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -133,31 +134,91 @@ class NutritionAiTest {
         NutritionAi.parseMeal("""{"name":"x","items":[]}""")
     }
 
-    // ---- Foods and meals from a photo ----
+    // ---- Foods and meals from photos (the food, its package or its label) ----
 
-    @Test fun photoPromptsAskAboutTheAttachedPhotoAndKeepNotes() {
-        val food = NutritionAi.foodPrompt("", per100g = false, photo = true)
-        assertTrue("attached photo" in food)
+    @Test fun photoPromptsAskAboutTheAttachedPhotoAndKeepTheRequest() {
+        val food = NutritionAi.foodPrompt("", per100g = false, photos = 1)
+        assertTrue("attached photo." in food)
         assertTrue("portion shown in the photo" in food)
-        assertFalse("Notes from the person" in food)
-        assertTrue("Notes from the person (trust these over the photo): homemade" in NutritionAi.foodPrompt("homemade", per100g = true, photo = true))
-        val meal = NutritionAi.mealPrompt("large plate", null, photo = true)
-        assertTrue("attached photo" in meal)
+        assertTrue("nutrition facts table" in food) // a label is copied, not estimated
+        assertTrue("\"source\"" in food)
+        assertFalse("The person's request" in food)
+        assertFalse("combine" in food)
+        val asked = NutritionAi.foodPrompt("per 1 cookie", per100g = true, photos = 1)
+        assertTrue("The person's request (follow it; trust it over the photos): per 1 cookie" in asked)
+        assertTrue("unless the request asks for another basis or unit" in asked)
+        val meal = NutritionAi.mealPrompt("large plate", null, photos = 1)
+        assertTrue("attached photo:" in meal)
         assertTrue("large plate" in meal)
-        // Text requests are unchanged.
-        assertTrue(NutritionAi.foodPrompt("oats", per100g = true).startsWith("Fill in the nutrition for this food: oats"))
+        // Text requests stay plain.
+        val text = NutritionAi.foodPrompt("oats", per100g = true)
+        assertTrue(text.startsWith("Fill in the nutrition for this food: oats"))
+        assertFalse("photo" in text)
+        assertFalse("photo" in NutritionAi.mealPrompt("oats with milk", null))
     }
 
-    // ---- Nutrition label photos ----
+    @Test fun severalPhotosAreOneFoodOrMealCountedOnce() {
+        val food = NutritionAi.foodPrompt("", per100g = false, photos = 3)
+        assertTrue("attached 3 photos" in food)
+        assertTrue("count it once" in food)
+        assertTrue("portion shown in the 3 photos" in food)
+        assertTrue("net weight" in food) // serving size printed elsewhere on the package
+        val meal = NutritionAi.mealPrompt("", null, photos = 2)
+        assertTrue("attached 2 photos" in meal)
+        assertTrue("never once per photo" in meal)
+    }
 
-    @Test fun labelConvertsKilojoulesAndSaltAndKeepsNameEmpty() {
-        val s = NutritionAi.parseLabel(
+    @Test fun adjustingAFoodSendsItsCurrentValues() {
+        val now = FoodSuggestion("Banana bread", "", true, "1 slice", 60.0, Nutrients(326.0, 4.3, 54.6, 10.5, fiber = 1.1), "")
+        val prompt = NutritionAi.foodPrompt("make it per slice", per100g = true, current = now)
+        assertTrue(prompt.startsWith("Adjust this food as the person asks."))
+        assertTrue("per 100 g" in prompt)
+        assertTrue("\"name\":\"Banana bread\"" in prompt)
+        assertTrue("\"kcal\":326" in prompt)
+        assertTrue("\"fiber_g\":1.1" in prompt)
+        assertFalse("sugar_g\":" in prompt.substringBefore("Keep every value"))
+        assertTrue("Keep every value the request doesn't ask to change" in prompt)
+        assertTrue("make it per slice" in prompt)
+        assertTrue(NutritionAi.foodPrompt("", per100g = true, photos = 1, current = now).startsWith("Update this food from the attached photo."))
+    }
+
+    @Test fun adjustingAMealListsItsIngredientsWithIds() {
+        val now = MealSuggestion(
+            "Porridge", 2.0,
+            listOf(EstimatedItem("oats", 80.0, Nutrients(300.0, 10.0, 54.0, 5.0)), EstimatedItem("milk", 300.0, Nutrients(190.0, 10.0, 15.0, 10.0))),
+            "",
+        )
+        val prompt = NutritionAi.mealPrompt("use oat milk", 2.0, current = now)
+        assertTrue(prompt.startsWith("Update this meal as the person asks."))
+        assertTrue("\"id\":1,\"name\":\"oats\"" in prompt)
+        assertTrue("\"id\":2,\"name\":\"milk\"" in prompt)
+        assertTrue("complete updated list" in prompt)
+        assertTrue("use oat milk" in prompt)
+        // An empty meal is built from scratch.
+        assertTrue(NutritionAi.mealPrompt("porridge", null, current = now.copy(items = emptyList())).startsWith("Build a recipe"))
+    }
+
+    @Test fun mealAnswerKeepsIngredientIdsAndWhetherServingsWereGiven() {
+        val m = NutritionAi.parseMeal(
+            """{"name":"Porridge","items":[{"id":1,"name":"oats","grams":80,"kcal":300,"protein_g":10,"carbs_g":54,"fat_g":5},
+               {"id":"2","name":"oat milk","grams":300,"kcal":135,"protein_g":3,"carbs_g":20,"fat_g":4.5},
+               {"name":"banana","grams":100,"kcal":89,"protein_g":1.1,"carbs_g":23,"fat_g":0.3}]}""",
+        )
+        assertEquals(listOf(1, 2, null), m.items.map { it.ref })
+        assertFalse(m.servingsGiven)
+        assertTrue(NutritionAi.parseMeal("""{"servings":3,"items":[{"name":"x","kcal":1}]}""").servingsGiven)
+    }
+
+    @Test fun labelReadingConvertsKilojoulesAndSaltAndKeepsNameEmpty() {
+        val s = NutritionAi.parseFood(
             """```json
             {"name":"","brand":"","per":"100g","serving_label":"1 bar","serving_grams":"40 g","energy_kj":1700,
-             "protein_g":"8 g","carbs_g":60,"fat_g":15,"sugar_g":20,"salt_g":0.3,"notes":"Used the per 100 g column."}
+             "protein_g":"8 g","carbs_g":60,"fat_g":15,"sugar_g":20,"salt_g":0.3,"source":"label","notes":"Used the per 100 g column."}
             ```""",
+            per100gRequested = false,
         )
         assertEquals("", s.name)
+        assertTrue(s.fromLabel)
         assertTrue(s.per100g)
         assertEquals("1 bar", s.servingLabel)
         assertEquals(40.0, s.servingGrams!!, 0.0)
@@ -168,38 +229,35 @@ class NutritionAiTest {
         assertEquals("Used the per 100 g column.", s.notes)
     }
 
-    @Test fun labelPerServingWithPrintedKcalWins() {
-        val s = NutritionAi.parseLabel(
+    @Test fun printedKcalWinsAndEstimatesAreNotLabels() {
+        val s = NutritionAi.parseFood(
             """{"name":"Granola","brand":"Acme","per":"serving","serving_label":"2/3 cup","serving_grams":55,"kcal":230,
-               "energy_kj":999,"protein_g":5,"carbs_g":37,"fat_g":8,"fiber_g":4,"sodium_mg":160,"salt_g":9}""",
+               "energy_kj":999,"protein_g":5,"carbs_g":37,"fat_g":8,"fiber_g":4,"sodium_mg":160,"salt_g":9,"source":"estimate"}""",
+            per100gRequested = true,
         )
         assertEquals("Granola", s.name)
         assertEquals("Acme", s.brand)
         assertFalse(s.per100g)
+        assertFalse(s.fromLabel)
         assertEquals(230.0, s.nutrients.kcal, 0.0)
         assertEquals(160.0, s.nutrients.sodiumMg!!, 0.0)
         assertEquals(4.0, s.nutrients.fiber!!, 0.0)
     }
 
-    @Test fun labelErrorExplainsWhatThePhotoShows() {
-        val e = runCatching { NutritionAi.parseLabel("""{"error":"a photo of a cat"}""") }.exceptionOrNull()
+    @Test fun photoErrorExplainsWhatThePhotoShows() {
+        val e = runCatching { NutritionAi.parseFood("""{"error":"a photo of a cat"}""", true) }.exceptionOrNull()
         assertTrue(e is LlmException)
         assertTrue(e!!.message!!.contains("a photo of a cat"))
     }
 
-    @Test fun labelZeroKcalAndSodiumPlaceholdersUseKilojoulesAndSalt() {
-        val s = NutritionAi.parseLabel("""{"per":"100g","kcal":0,"energy_kj":837,"sodium_mg":0,"salt_g":1.2,"protein_g":5,"carbs_g":30,"fat_g":2}""")
+    @Test fun zeroKcalAndSodiumPlaceholdersUseKilojoulesAndSalt() {
+        val s = NutritionAi.parseFood("""{"per":"100g","kcal":0,"energy_kj":837,"sodium_mg":0,"salt_g":1.2,"protein_g":5,"carbs_g":30,"fat_g":2}""", true)
         assertEquals(837 / 4.184, s.nutrients.kcal, 0.01)
         assertEquals(480.0, s.nutrients.sodiumMg!!, 0.001)
     }
 
-    @Test fun labelErrorWinsOverNullValues() {
-        val e = runCatching { NutritionAi.parseLabel("""{"error":"label too blurry","kcal":null,"protein_g":null}""") }.exceptionOrNull()
+    @Test fun photoErrorWinsOverNullValues() {
+        val e = runCatching { NutritionAi.parseFood("""{"error":"label too blurry","kcal":null,"protein_g":null}""", true) }.exceptionOrNull()
         assertTrue(e!!.message!!.contains("label too blurry"))
-    }
-
-    @Test(expected = LlmException::class)
-    fun labelWithoutJsonIsAnError() {
-        NutritionAi.parseLabel("I can't see a label here.")
     }
 }

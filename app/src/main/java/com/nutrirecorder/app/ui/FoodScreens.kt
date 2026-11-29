@@ -17,12 +17,17 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -32,6 +37,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Search
@@ -40,6 +46,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -67,6 +74,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -79,6 +88,7 @@ import com.google.android.gms.common.moduleinstall.ModuleInstallRequest
 import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
 import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
+import com.nutrirecorder.app.ai.FoodSuggestion
 import com.nutrirecorder.app.data.FoodEntity
 import com.nutrirecorder.app.data.FoodSource
 import com.nutrirecorder.app.data.MealEntity
@@ -290,7 +300,7 @@ fun AddFoodScreen(
     slot: MealSlot,
     startMode: AddMode,
     onClose: () -> Unit,
-    /** Opens the food editor; [fromLabel] starts it with the camera on the nutrition label. */
+    /** Opens the food editor; [fromLabel] starts it with the camera open for "Fill in with AI". */
     onCreateFood: (barcode: String?, fromLabel: Boolean) -> Unit,
 ) {
     val search by vm.search.collectAsStateWithLifecycle()
@@ -339,7 +349,7 @@ fun AddFoodScreen(
         },
         snackbarHost = { SnackbarHost(snackbar) },
     ) { pad ->
-        Column(Modifier.padding(pad).padding(horizontal = 16.dp)) {
+        Column(Modifier.padding(pad).consumeWindowInsets(pad).imePadding().padding(horizontal = 16.dp)) {
             SegmentedSwitcher(tab, listOf("Search", "My foods", "My meals"), { tab = it })
             Spacer(Modifier.height(8.dp))
             when (tab) {
@@ -353,7 +363,7 @@ fun AddFoodScreen(
                     item {
                         Row {
                             TextButton(onClick = { onCreateFood(null, false) }, modifier = Modifier.testTag("add_new_food")) { Icon(Icons.Filled.Add, null); Text("New food") }
-                            TextButton(onClick = { onCreateFood(null, true) }, modifier = Modifier.testTag("add_from_label")) { Text("From label photo") }
+                            TextButton(onClick = { onCreateFood(null, true) }, modifier = Modifier.testTag("add_from_label")) { Text("Photo + AI") }
                         }
                     }
                     if (foods.isEmpty()) item { EmptyHint("No saved foods yet. Foods you log from a search are kept here.") }
@@ -452,7 +462,7 @@ fun FoodsTab(
             }
         },
     ) { pad ->
-        Column(Modifier.padding(pad).padding(horizontal = 16.dp).padding(top = 12.dp)) {
+        Column(Modifier.padding(pad).consumeWindowInsets(pad).imePadding().padding(horizontal = 16.dp).padding(top = 12.dp)) {
             SegmentedSwitcher(tab, listOf("My foods", "My meals", "Search"), onTab)
             Spacer(Modifier.height(8.dp))
             when (tab) {
@@ -536,7 +546,7 @@ fun FoodEditorScreen(
     onClose: () -> Unit,
     /** Day and meal to log the food to after saving (opened from "Add"); null just saves it. */
     logTo: Pair<LocalDate, MealSlot>? = null,
-    /** Open the camera on the nutrition label straight away. */
+    /** Open the camera for "Fill in with AI" straight away (a nutrition label or the food). */
     scanLabel: Boolean = false,
 ) {
     var original by remember { mutableStateOf<FoodEntity?>(null) }
@@ -554,8 +564,7 @@ fun FoodEditorScreen(
     var toLog by remember { mutableStateOf<FoodEntity?>(null) }
     LaunchedEffect(savedId) { toLog = savedId?.let { vm.food(it) } }
     val aiHelp by vm.aiHelp.collectAsStateWithLifecycle()
-    val aiPhoto by vm.aiPhoto.collectAsStateWithLifecycle()
-    val aiPhotoLoading by vm.aiPhotoLoading.collectAsStateWithLifecycle()
+    val aiPhotos = vm.aiPhotos.attachments()
     val activity = LocalContext.current.findActivity()
     // A rotation keeps a running AI request (a photo would otherwise have to be taken again).
     DisposableEffect(Unit) { onDispose { if (activity?.isChangingConfigurations != true) vm.closeAiHelp() } }
@@ -573,12 +582,8 @@ fun FoodEditorScreen(
         aiHelp = aiHelp,
         onAskAi = vm::askFoodAi,
         onAiDone = vm::resetAiHelp,
-        onReadLabel = vm::readLabel,
-        scanLabelOnOpen = scanLabel,
-        aiPhoto = aiPhoto,
-        onAttachAiPhoto = vm::attachAiPhoto,
-        onRemoveAiPhoto = vm::clearAiPhoto,
-        aiPhotoLoading = aiPhotoLoading,
+        cameraOnOpen = scanLabel,
+        aiPhotos = aiPhotos,
     )
     // Saved from "Add": log it right away (dismissing keeps it in My foods without logging).
     val log = logTo
@@ -611,16 +616,13 @@ fun FoodEditorContent(
     onSave: (FoodEntity) -> Unit,
     onDelete: () -> Unit,
     aiHelp: AiHelpState = AiHelpState.Idle,
-    /** Description and "per 100 g" basis; null hides the AI card. */
-    onAskAi: ((String, Boolean) -> Unit)? = null,
+    /** Request text, "per 100 g" basis and the values already in the form (null if none); null hides the AI card. */
+    onAskAi: ((String, Boolean, FoodSuggestion?) -> Unit)? = null,
     onAiDone: () -> Unit = {},
-    /** Reads a nutrition-label image (uri, camera file to delete, hint); null hides the label card. */
-    onReadLabel: ((Uri, File?, String) -> Unit)? = null,
-    scanLabelOnOpen: Boolean = false,
-    aiPhoto: String? = null,
-    onAttachAiPhoto: ((Uri, File?) -> Unit)? = null,
-    onRemoveAiPhoto: () -> Unit = {},
-    aiPhotoLoading: Boolean = false,
+    /** Open the camera for "Fill in with AI" when the editor first shows. */
+    cameraOnOpen: Boolean = false,
+    /** Photos for "Fill in with AI"; null hides its photo buttons. */
+    aiPhotos: PhotoAttachments? = null,
 ) {
     var name by rememberSaveable { mutableStateOf(initial.name) }
     var brand by rememberSaveable { mutableStateOf(initial.brand) }
@@ -638,24 +640,34 @@ fun FoodEditorContent(
     val resolvedKcal = kcal.toAmount()?.takeIf { it > 0 } ?: macroKcal
     val valid = name.isNotBlank() && resolvedKcal > 0
     var aiNote by rememberSaveable { mutableStateOf("") }
-    var labelNote by rememberSaveable { mutableStateOf("") }
+    // What's in the form, sent along so the AI can adjust it; null while nothing is filled in.
+    val current = Nutrients(
+        kcal = resolvedKcal, protein = p.toAmount() ?: 0.0, carbs = c.toAmount() ?: 0.0, fat = f.toAmount() ?: 0.0,
+        fiber = fiber.toAmount(), sugar = sugar.toAmount(), sodiumMg = sodium.toAmount(),
+    ).takeIf { it.kcal > 0 }?.let { FoodSuggestion(name.trim(), brand.trim(), per100, servingLabel.trim(), servingGrams.toAmount()?.takeIf { g -> g > 0 }, it, "") }
     // A finished AI answer fills the form once; everything stays editable before saving.
     LaunchedEffect(aiHelp) {
         val r = aiHelp as? AiHelpState.Food ?: return@LaunchedEffect
         val sg = r.suggestion
-        // A described food's name comes back cleaned up; a label keeps the name you typed.
-        if (sg.name.isNotBlank() && (name.isBlank() || (isNew && !r.fromLabel))) name = sg.name
-        if (sg.brand.isNotBlank() && brand.isBlank()) brand = sg.brand
+        // A new food takes the AI's cleaned-up name (a label's printed one only if none was typed); an adjusted
+        // one takes whatever the AI kept or changed.
+        if (sg.name.isNotBlank() && (name.isBlank() || r.adjusted || (isNew && !sg.fromLabel))) name = sg.name
+        if (sg.brand.isNotBlank() && (brand.isBlank() || r.adjusted)) brand = sg.brand
+        // Adjusting on the same basis: an optional value the answer leaves out keeps what was there.
+        val keepMissing = r.adjusted && sg.per100g == per100
         per100 = sg.per100g
-        if (sg.servingLabel.isNotBlank()) servingLabel = sg.servingLabel
-        sg.servingGrams?.let { servingGrams = it.toField() }
+        if (sg.servingLabel.isNotBlank() && sg.servingLabel != servingLabel) {
+            servingLabel = sg.servingLabel
+            servingGrams = sg.servingGrams?.toField().orEmpty() // a new serving never keeps the old one's weight
+        } else sg.servingGrams?.let { servingGrams = it.toField() }
         kcal = sg.nutrients.kcal.toField(); p = sg.nutrients.protein.toField(); c = sg.nutrients.carbs.toField(); f = sg.nutrients.fat.toField()
-        fiber = sg.nutrients.fiber.toField(); sugar = sg.nutrients.sugar.toField(); sodium = sg.nutrients.sodiumMg.toField()
-        val note = listOf(
-            "${if (r.fromLabel) "Read from the label" else "Filled in"} by ${r.providerLabel}. Check the values before saving.",
+        if (sg.nutrients.fiber != null || !keepMissing) fiber = sg.nutrients.fiber.toField()
+        if (sg.nutrients.sugar != null || !keepMissing) sugar = sg.nutrients.sugar.toField()
+        if (sg.nutrients.sodiumMg != null || !keepMissing) sodium = sg.nutrients.sodiumMg.toField()
+        aiNote = listOf(
+            "${if (sg.fromLabel) "Read from the label" else if (r.adjusted) "Adjusted" else "Filled in"} by ${r.providerLabel}. Check the values before saving.",
             sg.notes,
         ).filter { it.isNotBlank() }.joinToString(" ")
-        if (r.fromLabel) { labelNote = note; aiNote = "" } else { aiNote = note; labelNote = "" }
         onAiDone()
     }
 
@@ -671,31 +683,23 @@ fun FoodEditorContent(
         },
     ) { pad ->
         Column(
-            Modifier.padding(pad).padding(16.dp).verticalScroll(rememberScrollState()),
+            // imePadding: the form scrolls above the keyboard, so the focused field stays in view.
+            Modifier.padding(pad).consumeWindowInsets(pad).imePadding().verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            if (onReadLabel != null) {
-                LabelPhotoCard(
-                    state = aiHelp,
-                    note = labelNote,
-                    scanOnOpen = scanLabelOnOpen,
-                    onImage = { uri, captured -> onReadLabel(uri, captured, listOf(name, brand).filter { it.isNotBlank() }.joinToString(", ")) },
-                    onCancel = onAiDone,
-                )
-            }
             if (onAskAi != null) {
                 AiHelpCard(
-                    hint = if (aiPhoto != null) "Optional notes, e.g. \"homemade, about 300 g\""
-                    else "Describe the food, e.g. \"Costco rotisserie chicken, skin on\", or paste label values",
-                    initial = if (isNew) "" else listOf(initial.name, initial.brand).filter { it.isNotBlank() }.joinToString(", "),
+                    hint = if (current != null) "What to change, e.g. \"make it per 1 slice (30 g)\" or \"it's the light version\""
+                    else "Describe it or add instructions, e.g. \"Costco rotisserie chicken\", \"per 1 cookie\", \"use the per 100 g column\"",
                     state = aiHelp,
                     note = aiNote,
-                    onAsk = { onAskAi(it, per100) },
+                    onAsk = { onAskAi(it, per100, current) },
                     onCancel = onAiDone,
-                    photo = aiPhoto,
-                    onAttachPhoto = onAttachAiPhoto,
-                    onRemovePhoto = onRemoveAiPhoto,
-                    photoLoading = aiPhotoLoading,
+                    photos = aiPhotos,
+                    startOpen = isNew,
+                    closedSubtitle = "Ask AI to change it, e.g. per serving instead of per 100 g",
+                    askLabel = if (current != null) "Adjust" else "Fill in",
+                    cameraOnOpen = cameraOnOpen,
                 )
             }
             OutlinedTextField(name, { name = it }, label = { Text("Name") }, singleLine = true, modifier = Modifier.fillMaxWidth().testTag("food_name"))
@@ -778,8 +782,7 @@ fun MealEditorScreen(vm: FoodsViewModel, mealId: Long?, onClose: () -> Unit) {
     val search by vm.search.collectAsStateWithLifecycle()
     val foods by vm.foods.collectAsStateWithLifecycle()
     val aiHelp by vm.aiHelp.collectAsStateWithLifecycle()
-    val aiPhoto by vm.aiPhoto.collectAsStateWithLifecycle()
-    val aiPhotoLoading by vm.aiPhotoLoading.collectAsStateWithLifecycle()
+    val aiPhotos = vm.aiPhotos.attachments()
     val activity = LocalContext.current.findActivity()
     DisposableEffect(Unit) { onDispose { if (activity?.isChangingConfigurations != true) vm.closeAiHelp() } }
     MealEditorContent(
@@ -795,10 +798,7 @@ fun MealEditorScreen(vm: FoodsViewModel, mealId: Long?, onClose: () -> Unit) {
         aiHelp = aiHelp,
         onAskAi = vm::askMealAi,
         onAiDone = vm::resetAiHelp,
-        aiPhoto = aiPhoto,
-        onAttachAiPhoto = vm::attachAiPhoto,
-        onRemoveAiPhoto = vm::clearAiPhoto,
-        aiPhotoLoading = aiPhotoLoading,
+        aiPhotos = aiPhotos,
     )
     if (confirmDelete && original != null) {
         AlertDialog(
@@ -825,13 +825,11 @@ fun MealEditorContent(
     onSave: (MealEntity, List<MealItemEntity>) -> Unit,
     onDelete: () -> Unit,
     aiHelp: AiHelpState = AiHelpState.Idle,
-    /** Description and "makes servings"; null hides the AI card. */
-    onAskAi: ((String, Double?) -> Unit)? = null,
+    /** Request text, "makes servings", the meal name and the current ingredients; null hides the AI card. */
+    onAskAi: ((String, Double?, String, List<MealItemEntity>) -> Unit)? = null,
     onAiDone: () -> Unit = {},
-    aiPhoto: String? = null,
-    onAttachAiPhoto: ((Uri, File?) -> Unit)? = null,
-    onRemoveAiPhoto: () -> Unit = {},
-    aiPhotoLoading: Boolean = false,
+    /** Photos for "Fill in with AI"; null hides its photo buttons. */
+    aiPhotos: PhotoAttachments? = null,
 ) {
     var name by rememberSaveable { mutableStateOf(initial?.meal?.name.orEmpty()) }
     var servings by rememberSaveable { mutableStateOf(fmt(initial?.meal?.servings ?: 1.0)) }
@@ -843,20 +841,32 @@ fun MealEditorContent(
     val total = Nutrients.sum(items.map { it.nutrients })
     val perServing = total.scale(1.0 / (servings.toAmount()?.takeIf { it > 0 } ?: 1.0))
     var aiNote by rememberSaveable { mutableStateOf("") }
-    // AI ingredients are added to the list (nothing is replaced); each one stays editable.
+    // AI ingredients are added to an empty list, or replace the list it was asked to update; each one stays editable.
     LaunchedEffect(aiHelp) {
         val r = aiHelp as? AiHelpState.Meal ?: return@LaunchedEffect
         val sg = r.suggestion
-        val wasEmpty = items.isEmpty()
-        sg.items.forEach { e ->
-            items += MealItemEntity(
-                mealId = 0, position = items.size, name = e.name,
-                amountLabel = e.grams?.let { "${fmt(it)} g" }.orEmpty(), grams = e.grams, nutrients = e.nutrients,
-            )
+        val base = r.base
+        if (base == null) {
+            val wasEmpty = items.isEmpty()
+            sg.items.forEach { e -> items += aiMealItem(e, null).copy(position = items.size) }
+            if (name.isBlank() && sg.name.isNotBlank()) name = sg.name
+            if (wasEmpty && sg.servingsGiven) servings = fmt(sg.servings)
+            aiNote = listOf("${sg.items.size} ingredient(s) from ${r.providerLabel}. Check them before saving.", sg.notes).filter { it.isNotBlank() }.joinToString(" ")
+        } else if (items.toList() != base) {
+            // Ingredients were changed while the AI worked; its list would undo that.
+            aiNote = "The ingredients changed while the AI was working, so its update wasn't applied. Ask again."
+        } else {
+            val used = mutableSetOf<Int>()
+            val updated = sg.items.mapIndexed { i, e ->
+                val old = e.ref?.takeIf { used.add(it) }?.let { base.getOrNull(it - 1) }
+                aiMealItem(e, old).copy(position = i)
+            }
+            items.clear()
+            items.addAll(updated)
+            if (sg.name.isNotBlank()) name = sg.name
+            if (sg.servingsGiven) servings = fmt(sg.servings)
+            aiNote = listOf("Updated by ${r.providerLabel}: ${updated.size} ingredient(s). Check them before saving.", sg.notes).filter { it.isNotBlank() }.joinToString(" ")
         }
-        if (name.isBlank() && sg.name.isNotBlank()) name = sg.name
-        if (wasEmpty) servings = fmt(sg.servings)
-        aiNote = listOf("${sg.items.size} ingredient(s) from ${r.providerLabel}. Check them before saving.", sg.notes).filter { it.isNotBlank() }.joinToString(" ")
         onAiDone()
     }
 
@@ -881,21 +891,20 @@ fun MealEditorContent(
                 )
             },
         ) { pad ->
-            LazyColumn(Modifier.padding(pad).fillMaxSize().testTag("meal_editor_list"), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            LazyColumn(Modifier.padding(pad).consumeWindowInsets(pad).imePadding().fillMaxSize().testTag("meal_editor_list"), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (onAskAi != null) {
                     item {
                         AiHelpCard(
-                            hint = if (aiPhoto != null) "Optional notes, e.g. \"cooked in olive oil, large plate\""
-                            else "Describe the meal, e.g. \"chicken burrito bowl with guacamole, large\" or a recipe",
-                            initial = "",
+                            hint = if (items.isNotEmpty()) "What to change, e.g. \"double the rice\", \"butter instead of oil\" or \"add a fried egg\""
+                            else "Describe it or add instructions, e.g. \"chicken burrito bowl, large\", a recipe, or \"cooked in olive oil\"",
                             state = aiHelp,
                             note = aiNote,
-                            onAsk = { onAskAi(it, servings.toAmount()?.takeIf { s -> s > 0 }) },
+                            onAsk = { onAskAi(it, servings.toAmount()?.takeIf { s -> s > 0 }, name.trim(), items.toList()) },
                             onCancel = onAiDone,
-                            photo = aiPhoto,
-                            onAttachPhoto = onAttachAiPhoto,
-                            onRemovePhoto = onRemoveAiPhoto,
-                            photoLoading = aiPhotoLoading,
+                            photos = aiPhotos,
+                            startOpen = initial == null,
+                            closedSubtitle = "Ask AI to change it, e.g. \"double the rice\"",
+                            askLabel = if (items.isNotEmpty()) "Update" else "Fill in",
                         )
                     }
                 }
@@ -999,7 +1008,7 @@ private fun IngredientPicker(
             )
         },
     ) { pad ->
-        Column(Modifier.padding(pad).padding(horizontal = 16.dp)) {
+        Column(Modifier.padding(pad).consumeWindowInsets(pad).imePadding().padding(horizontal = 16.dp)) {
             SearchField(search.query, onQuery, onScan = null)
             LazyColumn(Modifier.fillMaxSize()) {
                 if (search.query.isBlank()) {
@@ -1068,66 +1077,63 @@ private fun ItemValuesDialog(initial: MealItemEntity?, onDismiss: () -> Unit, on
     )
 }
 
-/** "Describe it and let AI fill it in", shown at the top of the food and meal editors. */
+/**
+ * "Fill in with AI" at the top of the food and meal editors: photos (the food, its package or its nutrition
+ * label) and/or a description or instructions. With values already in the editor the AI adjusts them.
+ */
 @Composable
 fun AiHelpCard(
     hint: String,
-    initial: String,
     state: AiHelpState,
     note: String,
     onAsk: (String) -> Unit,
     onCancel: () -> Unit,
-    /** Path of the attached photo (sent with the description). */
-    photo: String? = null,
-    /** Attaches a photo (uri, camera file to delete); null hides the photo buttons. */
-    onAttachPhoto: ((Uri, File?) -> Unit)? = null,
-    onRemovePhoto: () -> Unit = {},
-    /** A new photo is still being prepared. */
-    photoLoading: Boolean = false,
+    /** Photos sent with the text; null hides the photo buttons. */
+    photos: PhotoAttachments? = null,
+    /** Shown open (new foods and meals); otherwise behind "Use AI". */
+    startOpen: Boolean = true,
+    closedSubtitle: String = "Describe it and your AI estimates the values",
+    /** The button's text without photos ("Fill in", "Adjust"). */
+    askLabel: String = "Fill in",
+    /** Opens the camera once when first shown (not again after rotation). */
+    cameraOnOpen: Boolean = false,
 ) {
-    val state = state.takeUnless { it.isFromLabel } ?: AiHelpState.Idle
-    var text by rememberSaveable { mutableStateOf(initial) }
-    var open by rememberSaveable { mutableStateOf(photo != null) }
-    val source = onAttachPhoto?.let { attach -> rememberPhotoSource { uri, file -> open = true; attach(uri, file) } }
+    var text by rememberSaveable { mutableStateOf("") }
+    val hasPhotos = photos != null && (photos.paths.isNotEmpty() || photos.preparing > 0)
+    var open by rememberSaveable { mutableStateOf(startOpen || hasPhotos || cameraOnOpen) }
+    LaunchedEffect(hasPhotos) { if (hasPhotos) open = true }
+    val source = photos?.let { p -> rememberPhotoSource { uri, file -> open = true; p.onAdd(uri, file) } }
+    var autoOpened by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(Unit) { if (cameraOnOpen && !autoOpened && source != null) { autoOpened = true; source.capture() } }
     val loading = state is AiHelpState.Loading
     SectionCard(
         title = "Fill in with AI",
-        subtitle = if (open) null else if (onAttachPhoto != null) "Describe it or take a photo, and your AI estimates the values" else "Describe it and your AI estimates the values",
+        subtitle = if (!open) closedSubtitle else if (photos != null) "Take photos of the food or its nutrition label, and/or describe it" else null,
         modifier = Modifier.testTag("ai_help_card"),
         trailing = { if (!open) TextButton(onClick = { open = true }, modifier = Modifier.testTag("ai_help_open")) { Text("Use AI") } },
     ) {
         if (open) {
+            if (source != null && photos != null) PhotoPicker(photos, source, tag = "ai", enabled = !loading, primaryTake = true)
             OutlinedTextField(
                 text, { text = it },
+                label = { Text("Description or instructions") },
                 placeholder = { Text(hint) },
                 minLines = 2,
                 modifier = Modifier.fillMaxWidth().testTag("ai_help_text"),
             )
-            if (source != null) {
-                if (photo != null) {
-                    Box {
-                        PhotoPreview(photo, Modifier.testTag("ai_photo_preview"), maxHeight = 180.dp)
-                        if (!loading) TextButton(onClick = onRemovePhoto, modifier = Modifier.align(Alignment.TopEnd).testTag("ai_photo_remove")) { Text("Remove") }
-                    }
-                }
-                if (!loading) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = source::capture, modifier = Modifier.weight(1f).testTag("ai_photo_take")) { Text(if (photo == null) "Take photo" else "Retake") }
-                    OutlinedButton(onClick = source::pick, modifier = Modifier.weight(1f).testTag("ai_photo_pick")) { Text("From gallery") }
-                }
-                if (photoLoading) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.testTag("ai_photo_loading")) {
-                    CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                    Text("Preparing the photo…", style = MaterialTheme.typography.bodySmall)
-                }
-                source.error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
-            }
             when (state) {
-                is AiHelpState.Loading -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                is AiHelpState.Loading -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.testTag("ai_help_loading")) {
                     CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
                     Text(if (state.chars > 0) "Thinking… ${state.chars} characters" else "Asking your AI…", modifier = Modifier.weight(1f))
                     TextButton(onClick = onCancel) { Text("Stop") }
                 }
-                else -> Button(onClick = { onAsk(text) }, enabled = (text.isNotBlank() || photo != null) && !photoLoading, modifier = Modifier.fillMaxWidth().testTag("ai_help_ask")) {
-                    Text(if (photo != null) "Fill in from photo" else "Fill in")
+                else -> Button(
+                    onClick = { onAsk(text) },
+                    enabled = (text.isNotBlank() || hasPhotos) && (photos?.preparing ?: 0) == 0,
+                    modifier = Modifier.fillMaxWidth().testTag("ai_help_ask"),
+                ) {
+                    val n = photos?.paths?.size ?: 0
+                    Text(if (n > 1) "Fill in from $n photos" else if (n == 1) "Fill in from photo" else askLabel)
                 }
             }
             if (state is AiHelpState.Error) Text(state.message, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("ai_help_error"))
@@ -1136,19 +1142,50 @@ fun AiHelpCard(
     }
 }
 
+/** An AI ingredient as a meal item: [old] (the ingredient it updates) is kept as it was if nothing changed. */
+private fun aiMealItem(e: com.nutrirecorder.app.ai.EstimatedItem, old: MealItemEntity?): MealItemEntity {
+    val label = e.grams?.let { "${fmt(it)} g" }.orEmpty()
+    if (old == null) return MealItemEntity(mealId = 0, position = 0, name = e.name, amountLabel = label, grams = e.grams, nutrients = e.nutrients)
+    val n = e.nutrients
+    val o = old.nutrients
+    val sameName = old.name.equals(e.name, ignoreCase = true)
+    val unchanged = sameName && near(old.grams, e.grams) &&
+        near(o.kcal, n.kcal) && near(o.protein, n.protein) && near(o.carbs, n.carbs) && near(o.fat, n.fat) &&
+        near(o.fiber, n.fiber) && near(o.sugar, n.sugar) && near(o.sodiumMg, n.sodiumMg)
+    if (unchanged) return old
+    // The old amount ("1 cup") only still fits the same ingredient at the same known weight.
+    val keepLabel = sameName && old.grams != null && near(old.grams, e.grams)
+    return old.copy(name = e.name, grams = e.grams, amountLabel = if (keepLabel) old.amountLabel else label, nutrients = n)
+}
+
+private fun near(a: Double?, b: Double?): Boolean =
+    if (a == null || b == null) a == b else kotlin.math.abs(a - b) <= maxOf(0.5, kotlin.math.abs(a) * 0.01)
+
 private tailrec fun Context.findActivity(): android.app.Activity? = when (this) {
     is android.app.Activity -> this
     is android.content.ContextWrapper -> baseContext.findActivity()
     else -> null
 }
 
-private val AiHelpState.isFromLabel: Boolean
-    get() = (this as? AiHelpState.Loading)?.fromLabel == true || (this as? AiHelpState.Error)?.fromLabel == true
 
-/** Camera and gallery launchers that hand back an image: (uri, the camera's own file to delete or null). */
-class PhotoSource internal constructor(private val onCapture: () -> Unit, private val onPick: () -> Unit, private val errorState: androidx.compose.runtime.State<String?>) {
+/**
+ * [ActivityResultContracts.TakePicture] that asks the camera app to open on the back camera. There is no
+ * standard extra; these are the ones camera apps (Samsung, Google, AOSP and others) are known to read.
+ */
+class BackCameraTakePicture : ActivityResultContracts.TakePicture() {
+    override fun createIntent(context: Context, input: Uri): android.content.Intent = super.createIntent(context, input).apply {
+        putExtra("android.intent.extras.CAMERA_FACING", 0) // CameraCharacteristics.LENS_FACING_BACK in the old API
+        putExtra("android.intent.extras.LENS_FACING_BACK", 1)
+        putExtra("android.intent.extra.USE_FRONT_CAMERA", false)
+        putExtra("com.google.assistant.extra.USE_FRONT_CAMERA", false)
+    }
+}
+
+/** Camera and gallery launchers that hand back images: (uri, the camera's own file to delete or null). */
+class PhotoSource internal constructor(private val onCapture: () -> Unit, private val onPick: (Int) -> Unit, private val errorState: androidx.compose.runtime.State<String?>) {
     fun capture() = onCapture()
-    fun pick() = onPick()
+    /** Opens the gallery for up to [max] photos. */
+    fun pick(max: Int = 1) = onPick(max)
     /** Set when no camera app could be opened. */
     val error: String? get() = errorState.value
 }
@@ -1159,13 +1196,19 @@ fun rememberPhotoSource(onImage: (Uri, File?) -> Unit): PhotoSource {
     // The camera app's output file; saveable so the result still arrives after process death.
     var pending by rememberSaveable { mutableStateOf<String?>(null) }
     val error = remember { mutableStateOf<String?>(null) }
-    val takePicture = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
+    val takePicture = rememberLauncherForActivityResult(BackCameraTakePicture()) { ok ->
         val file = pending?.let(::File) ?: return@rememberLauncherForActivityResult
         pending = null
         if (ok && file.exists() && file.length() > 0L) onImage(Uri.fromFile(file), file) else file.delete()
     }
     val pickPhoto = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri -> uri?.let { error.value = null; onImage(it, null) } }
-    return remember(takePicture, pickPhoto, context) {
+    // How many the open multi-picker may hand back (the picker's own limit is fixed when it is registered).
+    var pickMax by rememberSaveable { mutableStateOf(MAX_AI_PHOTOS) }
+    val pickPhotos = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(MAX_AI_PHOTOS)) { uris ->
+        if (uris.isNotEmpty()) error.value = null
+        uris.take(pickMax).forEach { onImage(it, null) }
+    }
+    return remember(takePicture, pickPhoto, pickPhotos, context) {
         PhotoSource(
             onCapture = {
                 error.value = null
@@ -1181,10 +1224,11 @@ fun rememberPhotoSource(onImage: (Uri, File?) -> Unit): PhotoSource {
                     else "Couldn't open the camera: ${e.message ?: e.javaClass.simpleName}"
                 }
             },
-            onPick = {
+            onPick = { max ->
                 error.value = null
                 try {
-                    pickPhoto.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                    val request = PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                    if (max <= 1) pickPhoto.launch(request) else { pickMax = max; pickPhotos.launch(request) }
                 } catch (e: android.content.ActivityNotFoundException) {
                     error.value = "No photo picker found on this device."
                 }
@@ -1194,39 +1238,67 @@ fun rememberPhotoSource(onImage: (Uri, File?) -> Unit): PhotoSource {
     }
 }
 
+/** Photos attached to an AI request, as the editor cards show them. */
+class PhotoAttachments(
+    val paths: List<String> = emptyList(),
+    /** Photos still being prepared; the request waits for them. */
+    val preparing: Int = 0,
+    val onAdd: (Uri, File?) -> Unit = { _, _ -> },
+    val onRemove: (String) -> Unit = {},
+) {
+    val room: Int get() = (MAX_AI_PHOTOS - paths.size - preparing).coerceAtLeast(0)
+    val ready: Boolean get() = paths.isNotEmpty() && preparing == 0
+}
+
+@Composable
+fun FoodsViewModel.AiPhotoSet.attachments(): PhotoAttachments {
+    val paths by paths.collectAsStateWithLifecycle()
+    val preparing by preparing.collectAsStateWithLifecycle()
+    return PhotoAttachments(paths, preparing, ::add, ::remove)
+}
+
 /**
- * "Photograph the nutrition facts table": the image model copies the printed values into the food editor.
- * [scanOnOpen] opens the camera once when the editor first shows (not again after rotation).
+ * Thumbnails of the attached photos (each removable) and the camera / gallery buttons, while there is room.
+ * Tags start with [tag]: `${tag}_photos`, `${tag}_photo_<i>`, `${tag}_photo_remove_<i>`, `${tag}_take`, `${tag}_pick`.
  */
 @Composable
-fun LabelPhotoCard(state: AiHelpState, note: String, scanOnOpen: Boolean, onImage: (Uri, File?) -> Unit, onCancel: () -> Unit) {
-    val source = rememberPhotoSource(onImage)
-    val cameraError = source.error
-    var autoOpened by rememberSaveable { mutableStateOf(false) }
-    LaunchedEffect(Unit) { if (scanOnOpen && !autoOpened) { autoOpened = true; source.capture() } }
-
-    val loading = (state as? AiHelpState.Loading)?.takeIf { it.fromLabel }
-    val error = (state as? AiHelpState.Error)?.takeIf { it.fromLabel }?.message ?: cameraError
-    SectionCard(
-        title = "Nutrition label",
-        subtitle = "Photograph the nutrition facts table and AI copies its values",
-        modifier = Modifier.testTag("label_card"),
-    ) {
-        if (loading != null) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.testTag("label_loading")) {
-                CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                Text(if (loading.chars > 0) "Reading the label… ${loading.chars} characters" else "Reading the label…", modifier = Modifier.weight(1f))
-                TextButton(onClick = onCancel) { Text("Stop") }
-            }
-        } else {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = source::capture, modifier = Modifier.weight(1f).testTag("label_take")) { Text("Take photo") }
-                OutlinedButton(onClick = source::pick, modifier = Modifier.weight(1f).testTag("label_pick")) { Text("From gallery") }
+private fun PhotoPicker(photos: PhotoAttachments, source: PhotoSource, tag: String, enabled: Boolean, primaryTake: Boolean = false) {
+    if (photos.paths.isNotEmpty()) {
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).testTag("${tag}_photos"), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            photos.paths.forEachIndexed { i, path ->
+                Box(Modifier.size(88.dp)) {
+                    AttachedPhotoThumb(path, Modifier.matchParentSize().testTag("${tag}_photo_$i"))
+                    if (enabled) FilledTonalIconButton(
+                        onClick = { photos.onRemove(path) },
+                        modifier = Modifier.align(Alignment.TopEnd).padding(2.dp).size(28.dp).testTag("${tag}_photo_remove_$i"),
+                    ) { Icon(Icons.Filled.Close, "Remove photo ${i + 1}", Modifier.size(16.dp)) }
+                }
             }
         }
-        error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("label_error")) }
-        if (note.isNotBlank() && loading == null) Text(note, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.testTag("label_note"))
     }
+    if (enabled) {
+        if (photos.room > 0) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            val takeLabel = if (photos.paths.isEmpty() && photos.preparing == 0) "Take photo" else "Add photo"
+            if (primaryTake && photos.paths.isEmpty()) Button(onClick = source::capture, modifier = Modifier.weight(1f).testTag("${tag}_take")) { Text(takeLabel) }
+            else OutlinedButton(onClick = source::capture, modifier = Modifier.weight(1f).testTag("${tag}_take")) { Text(takeLabel) }
+            OutlinedButton(onClick = { source.pick(photos.room) }, modifier = Modifier.weight(1f).testTag("${tag}_pick")) { Text("From gallery") }
+        } else Text("Up to $MAX_AI_PHOTOS photos. Remove one to add another.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.testTag("${tag}_photos_full"))
+    }
+    if (photos.preparing > 0) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.testTag("${tag}_photo_loading")) {
+        CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+        Text(if (photos.preparing > 1) "Preparing ${photos.preparing} photos…" else "Preparing the photo…", style = MaterialTheme.typography.bodySmall)
+    }
+    source.error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+}
+
+/** A small square crop of a photo in the cache. */
+@Composable
+private fun AttachedPhotoThumb(path: String, modifier: Modifier = Modifier) {
+    val bmp = remember(path) {
+        runCatching { android.graphics.BitmapFactory.decodeFile(path, android.graphics.BitmapFactory.Options().apply { inSampleSize = 4 })?.asImageBitmap() }.getOrNull()
+    }
+    if (bmp != null) Image(bmp, contentDescription = "Attached photo", contentScale = ContentScale.Crop, modifier = modifier.clip(RoundedCornerShape(12.dp)))
+    else Box(modifier.clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.surfaceVariant))
 }
 
 /** The editor's empty frame (top bar on the app background), shown for the moment its data loads. */
