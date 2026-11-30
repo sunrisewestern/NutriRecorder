@@ -61,6 +61,7 @@ class NutriApp : Application() {
         // The repository is taken now so a test database swapped in later is never consulted.
         val realRepo = repository
         appScope.launch { runCatching { realRepo.purgeOrphanPhotos(com.nutrirecorder.app.ui.Photos.dir(this@NutriApp)) } }
+        appScope.launch { runCatching { realRepo.purgeOrphanThumbs(com.nutrirecorder.app.ui.Photos.thumbDir(this@NutriApp)) } }
     }
 
     private val _syncState = MutableStateFlow<SyncOutcome?>(null)

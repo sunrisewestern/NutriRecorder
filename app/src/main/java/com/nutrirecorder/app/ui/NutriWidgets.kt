@@ -27,6 +27,9 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -48,7 +51,9 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.nutrirecorder.app.data.AmountUnit
 import com.nutrirecorder.app.data.FoodEntity
+import com.nutrirecorder.app.data.PortionAmount
 import com.nutrirecorder.app.data.MealSlot
 import com.nutrirecorder.app.data.Nutrients
 import com.nutrirecorder.app.data.PortionUnit
@@ -300,6 +305,79 @@ fun SlotChipsWrapped(selected: MealSlot, onSelect: (MealSlot) -> Unit) {
                 row.forEach { s ->
                     FilterChip(selected = s == selected, onClick = { onSelect(s) }, label = { Text(s.label) }, modifier = Modifier.width(120.dp).testTag("slot_${s.name}"))
                 }
+            }
+        }
+    }
+}
+
+/**
+ * Nutrient fields of something already logged whose amount can change. [base] holds the values at the logged
+ * amount (a field typed by hand updates it); the fields show them times [factor].
+ */
+@Stable
+class ScaledNutrients(initial: Nutrients, private val blank: Boolean = false) {
+    var factor by mutableDoubleStateOf(1.0)
+        private set
+    private var base by mutableStateOf(initial)
+    private fun field(v: Double?) = if (blank) "" else v.toField()
+    var kcal by mutableStateOf(field(initial.kcal)); private set
+    var protein by mutableStateOf(field(initial.protein)); private set
+    var carbs by mutableStateOf(field(initial.carbs)); private set
+    var fat by mutableStateOf(field(initial.fat)); private set
+    var fiber by mutableStateOf(field(initial.fiber)); private set
+
+    /** The amount is now [k] times the logged one: every value follows. */
+    fun scaleTo(k: Double) {
+        if (!k.isFinite() || k <= 0) return
+        factor = k
+        val n = base.scale(k)
+        kcal = n.kcal.toField(); protein = n.protein.toField(); carbs = n.carbs.toField(); fat = n.fat.toField(); fiber = n.fiber.toField()
+    }
+
+    fun editKcal(v: String) { kcal = v; v.toAmount()?.let { base = base.copy(kcal = it / factor) } }
+    fun editProtein(v: String) { protein = v; base = base.copy(protein = (v.toAmount() ?: 0.0) / factor) }
+    fun editCarbs(v: String) { carbs = v; base = base.copy(carbs = (v.toAmount() ?: 0.0) / factor) }
+    fun editFat(v: String) { fat = v; base = base.copy(fat = (v.toAmount() ?: 0.0) / factor) }
+    fun editFiber(v: String) { fiber = v; base = base.copy(fiber = v.toAmount()?.div(factor)) }
+
+    val macroKcal: Double get() = (protein.toAmount() ?: 0.0) * 4 + (carbs.toAmount() ?: 0.0) * 4 + (fat.toAmount() ?: 0.0) * 9
+    /** Calories as saved: the field, or the macros' energy when it is empty. */
+    val kcalValue: Double get() = kcal.toAmount()?.takeIf { it > 0 } ?: macroKcal
+
+    /** The values to save. Sugar and sodium have no field and scale with the amount. */
+    fun result(): Nutrients = base.scale(factor).let { n -> if ((kcal.toAmount() ?: 0.0) > 0) n else n.copy(kcal = macroKcal) }
+}
+
+/**
+ * The amount of something already logged, as a number in the unit it was logged in (chips switch to grams
+ * when the weight is known too). Typing a valid amount reports the new amount relative to the logged one.
+ */
+@Composable
+fun PortionAmountField(amount: PortionAmount, factor: Double, onFactor: (Double) -> Unit, modifier: Modifier = Modifier, testTag: String = "amount_edit") {
+    var unit by remember(amount) { mutableStateOf(amount.units.first()) }
+    var text by remember(amount) { mutableStateOf(fmt(unit.amountFor(factor))) }
+    // A new factor from elsewhere (the × chips) or another unit rewrites the field; the user's own typing doesn't.
+    LaunchedEffect(factor, unit) {
+        val typed = text.toAmount()
+        if (typed == null || kotlin.math.abs(typed / unit.base - factor) > 1e-6) text = fmt(unit.amountFor(factor))
+    }
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        NumberField(
+            label = if (unit.kind == AmountUnit.Kind.PORTION) "Portion" else "Amount",
+            value = text,
+            onValueChange = { t -> text = t; t.toAmount()?.takeIf { it > 0 }?.let { onFactor(it / unit.base) } },
+            modifier = Modifier.fillMaxWidth(),
+            suffix = unit.suffix,
+            testTag = testTag,
+        )
+        if (amount.units.size > 1) Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            amount.units.forEach { u ->
+                FilterChip(
+                    selected = u == unit,
+                    onClick = { unit = u },
+                    label = { Text(u.chip, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    modifier = Modifier.testTag("${testTag}_unit_${u.kind.name}"),
+                )
             }
         }
     }

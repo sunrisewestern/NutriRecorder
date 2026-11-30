@@ -101,6 +101,16 @@ fun PhotoScreen(vm: PhotoViewModel, day: LocalDate, slot: MealSlot, onClose: () 
                     Text("Using $provider", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.testTag("photo_provider"))
                 }
             }
+            // Instructions can be typed before the photo is taken; they go with the first estimate.
+            if (items.isEmpty()) item {
+                OutlinedTextField(
+                    hint, { hint = it },
+                    label = { Text("Instructions for the AI (optional)") },
+                    placeholder = { Text("e.g. large bowl, cooked in olive oil, I ate half, ignore the drink") },
+                    minLines = 2,
+                    modifier = Modifier.fillMaxWidth().testTag("photo_hint"),
+                )
+            }
             item {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(onClick = {
@@ -116,18 +126,12 @@ fun PhotoScreen(vm: PhotoViewModel, day: LocalDate, slot: MealSlot, onClose: () 
             }
             photo?.let { path ->
                 item { PhotoPreview(path) }
-                item {
-                    OutlinedTextField(
-                        hint, { hint = it },
-                        label = { Text("Notes for the AI (optional)") },
-                        placeholder = { Text("e.g. large bowl, cooked in olive oil, ate half") },
-                        modifier = Modifier.fillMaxWidth().testTag("photo_hint"),
-                    )
-                }
                 if (ui !is PhotoUi.Analyzing) {
                     item {
-                        Button(onClick = { vm.analyze(hint) }, enabled = provider != null, modifier = Modifier.fillMaxWidth().testTag("analyze")) {
-                            Text(if (items.isEmpty()) "Estimate nutrition" else "Estimate again")
+                        if (items.isEmpty()) Button(onClick = { vm.analyze(hint) }, enabled = provider != null, modifier = Modifier.fillMaxWidth().testTag("analyze")) {
+                            Text("Estimate nutrition")
+                        } else OutlinedButton(onClick = { vm.analyze(hint) }, enabled = provider != null, modifier = Modifier.fillMaxWidth().testTag("analyze")) {
+                            Text("Estimate again from scratch")
                         }
                     }
                 }
@@ -142,16 +146,20 @@ fun PhotoScreen(vm: PhotoViewModel, day: LocalDate, slot: MealSlot, onClose: () 
                 }
                 is PhotoUi.Error -> item { Text(s.message, color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("photo_error")) }
                 is PhotoUi.Review -> item {
-                    PhotoReviewContent(
-                        items = items,
-                        notes = s.notes,
-                        provider = s.provider,
-                        slot = chosenSlot,
-                        onSlot = { chosenSlot = it },
-                        onItems = vm::setItems,
-                        onLog = { vm.log(day, chosenSlot, onClose) },
-                        onSaveMeal = { saveMeal = true },
-                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        s.error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("photo_adjust_error")) }
+                        PhotoReviewContent(
+                            items = items,
+                            notes = s.notes,
+                            provider = s.provider,
+                            slot = chosenSlot,
+                            onSlot = { chosenSlot = it },
+                            onItems = vm::setItems,
+                            onLog = { vm.log(day, chosenSlot, onClose) },
+                            onSaveMeal = { saveMeal = true },
+                            onAdjust = if (provider != null) { text -> vm.analyze(text, adjust = true) } else null,
+                        )
+                    }
                 }
                 PhotoUi.Idle -> Unit
             }
@@ -186,8 +194,11 @@ fun PhotoReviewContent(
     onItems: (List<EstimatedItem>) -> Unit,
     onLog: () -> Unit,
     onSaveMeal: () -> Unit,
+    /** Asks the AI to change the estimate as the text says; null hides that box. */
+    onAdjust: ((String) -> Unit)? = null,
 ) {
     var editing by rememberSaveable { mutableStateOf<Int?>(null) }
+    var adjust by rememberSaveable { mutableStateOf("") }
     val total = Nutrients.sum(items.map { it.nutrients })
     SectionCard("Estimate", subtitle = provider) {
         if (notes.isNotBlank()) Text(notes, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -210,6 +221,20 @@ fun PhotoReviewContent(
         Text("Total ${fmtKcal(total.kcal)} kcal", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, modifier = Modifier.testTag("estimate_total"))
         MacroLine(total)
         NutritionAi.consistencyNote(total)?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary) }
+        if (onAdjust != null) {
+            OutlinedTextField(
+                adjust, { adjust = it },
+                label = { Text("Tell the AI what to change") },
+                placeholder = { Text("e.g. the rice was about 200 g, no dressing, add a glass of orange juice") },
+                minLines = 2,
+                modifier = Modifier.fillMaxWidth().testTag("photo_adjust_text"),
+            )
+            OutlinedButton(
+                onClick = { onAdjust(adjust.trim()); adjust = "" },
+                enabled = adjust.isNotBlank() && items.isNotEmpty(),
+                modifier = Modifier.fillMaxWidth().testTag("photo_adjust"),
+            ) { Text("Adjust with AI") }
+        }
         SlotChipsWrapped(slot, onSlot)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(onClick = onLog, enabled = items.isNotEmpty(), modifier = Modifier.weight(1f).testTag("log_estimate")) { Text("Log ${items.size} item(s)") }

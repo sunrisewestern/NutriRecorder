@@ -31,16 +31,25 @@ import java.util.UUID
 sealed class PhotoUi {
     data object Idle : PhotoUi()
     data class Analyzing(val chars: Int = 0) : PhotoUi()
-    data class Review(val notes: String, val provider: String) : PhotoUi()
+    /** [error]: an adjustment that failed (the estimate shown is the one before it). */
+    data class Review(val notes: String, val provider: String, val error: String? = null) : PhotoUi()
     data class Error(val message: String) : PhotoUi()
 }
 
 /** Food photos: stored downscaled (EXIF rotation applied) in files/photos. */
 object Photos {
     private const val MAX_SIDE = 1568
+    private const val THUMB_SIDE = 480
 
     fun dir(context: Context): File = File(context.filesDir, "photos").apply { mkdirs() }
     fun newFile(context: Context): File = File(dir(context), "${UUID.randomUUID()}.jpg")
+
+    /** Thumbnails of library foods and meals (kept apart from diary photos, which are deleted with their entries). */
+    fun thumbDir(context: Context): File = File(context.filesDir, "thumbs").apply { mkdirs() }
+
+    /** A new thumbnail made from [uri] (camera file, picked photo or another photo of ours); returns its path. */
+    suspend fun thumbnail(context: Context, uri: Uri): String =
+        normalize(context, uri, File(thumbDir(context), "${UUID.randomUUID()}.jpg"), THUMB_SIDE).absolutePath
 
     /** Where the camera app writes the full-size photo (cache: never kept). */
     fun newCaptureFile(context: Context): File =
@@ -51,11 +60,11 @@ object Photos {
         File(File(context.cacheDir, "ai_images").apply { mkdirs() }, "${UUID.randomUUID()}.jpg")
 
     /** Decodes [uri] (camera file or picked photo), downscales it and writes a JPEG to [out] (default: in [dir]). */
-    suspend fun normalize(context: Context, uri: Uri, out: File = newFile(context)): File = withContext(Dispatchers.IO) {
+    suspend fun normalize(context: Context, uri: Uri, out: File = newFile(context), maxSide: Int = MAX_SIDE): File = withContext(Dispatchers.IO) {
         val bmp = runCatching {
             ImageDecoder.decodeBitmap(ImageDecoder.createSource(context.contentResolver, uri)) { decoder, info, _ ->
                 val (w, h) = info.size.width to info.size.height
-                val scale = MAX_SIDE.toFloat() / maxOf(w, h)
+                val scale = maxSide.toFloat() / maxOf(w, h)
                 if (scale < 1f) decoder.setTargetSize((w * scale).toInt().coerceAtLeast(1), (h * scale).toInt().coerceAtLeast(1))
                 decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
             }
@@ -148,8 +157,14 @@ class PhotoViewModel(app: Application, private val saved: SavedStateHandle) : An
         _ui.value = PhotoUi.Idle
     }
 
-    fun analyze(hint: String) {
+    /** Estimates the photo, following [hint]; with [adjust], changes the current estimate as [hint] asks instead. */
+    fun analyze(hint: String, adjust: Boolean = false) {
         val path = _photo.value ?: return
+        val current = if (adjust) _items.value else emptyList()
+        if (adjust && (current.isEmpty() || hint.isBlank())) return
+        // A failed or stopped adjustment goes back to the estimate it started from.
+        val before = (if (adjust) _ui.value as? PhotoUi.Review else null)?.copy(error = null)
+        reviewBeforeAdjust = before
         job?.cancel()
         job = viewModelScope.launch {
             _ui.value = PhotoUi.Analyzing()
@@ -157,22 +172,35 @@ class PhotoViewModel(app: Application, private val saved: SavedStateHandle) : An
                 val reply = nutri.ai.complete(
                     AiTask.PHOTO,
                     NutritionAi.PHOTO_SYSTEM,
-                    NutritionAi.photoPrompt(hint),
+                    NutritionAi.photoPrompt(hint, current),
                     listOf(MediaPart("image/jpeg", File(path))),
                 ) { chars -> _ui.value = PhotoUi.Analyzing(chars) }
                 reply to NutritionAi.parsePhoto(reply.text)
             }.onSuccess { (reply, estimate) ->
+                reviewBeforeAdjust = null
+                if (estimate.items.isEmpty() && before != null) {
+                    _ui.value = before.copy(error = estimate.notes.ifBlank { "The AI's answer had no items; the estimate is unchanged." })
+                    return@onSuccess
+                }
                 _items.value = estimate.items
                 _ui.value = if (estimate.items.isEmpty()) PhotoUi.Error(estimate.notes.ifBlank { "No food found in the photo." })
                 else PhotoUi.Review(estimate.notes, reply.providerLabel)
             }.onFailure { e ->
                 if (e is kotlinx.coroutines.CancellationException) throw e
-                _ui.value = PhotoUi.Error(e.message ?: e.javaClass.simpleName)
+                reviewBeforeAdjust = null
+                val message = e.message ?: e.javaClass.simpleName
+                _ui.value = before?.copy(error = message) ?: PhotoUi.Error(message)
             }
         }
     }
 
-    fun cancel() { job?.cancel(); _ui.value = PhotoUi.Idle }
+    private var reviewBeforeAdjust: PhotoUi.Review? = null
+
+    fun cancel() {
+        job?.cancel()
+        _ui.value = reviewBeforeAdjust ?: PhotoUi.Idle
+        reviewBeforeAdjust = null
+    }
 
     fun setItems(list: List<EstimatedItem>) { _items.value = list }
 
@@ -212,9 +240,12 @@ class PhotoViewModel(app: Application, private val saved: SavedStateHandle) : An
     fun saveAsMeal(name: String) {
         val list = _items.value
         if (list.isEmpty()) return
+        val photo = _photo.value
         viewModelScope.launch {
+            // The meal gets its own small copy: the photo itself belongs to the diary (or is discarded).
+            val thumb = photo?.let { p -> runCatching { Photos.thumbnail(getApplication(), Uri.fromFile(File(p))) }.getOrNull() }
             nutri.repository.saveMeal(
-                com.nutrirecorder.app.data.MealEntity(name = name.ifBlank { "Photo meal" }),
+                com.nutrirecorder.app.data.MealEntity(name = name.ifBlank { "Photo meal" }, photoPath = thumb),
                 list.mapIndexed { i, it ->
                     com.nutrirecorder.app.data.MealItemEntity(mealId = 0, position = i, name = it.name, amountLabel = it.grams?.let { g -> "${fmt(g)} g" }.orEmpty(), grams = it.grams, nutrients = it.nutrients)
                 },

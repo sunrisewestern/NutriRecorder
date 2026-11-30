@@ -70,9 +70,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.nutrirecorder.app.data.LibraryThumbs
 import com.nutrirecorder.app.data.LogEntryEntity
 import com.nutrirecorder.app.data.MealSlot
 import com.nutrirecorder.app.data.Nutrients
+import com.nutrirecorder.app.data.PortionAmount
 import com.nutrirecorder.app.data.TargetEntity
 import com.nutrirecorder.app.data.fmtKcal
 import com.nutrirecorder.app.data.resolve
@@ -109,6 +111,19 @@ data class TodayState(
 
 @Composable
 fun TodayScreen(vm: DiaryViewModel, onAdd: (MealSlot, AddMode) -> Unit) {
+    val thumbs by vm.libraryThumbs.collectAsStateWithLifecycle()
+    androidx.compose.runtime.CompositionLocalProvider(LocalLibraryThumbs provides thumbs) { TodayScreenBody(vm, onAdd) }
+}
+
+/** Thumbnails of library foods and meals, for the diary entries logged from them. */
+val LocalLibraryThumbs = androidx.compose.runtime.compositionLocalOf { LibraryThumbs() }
+
+/** The picture for [e]: its own photo, else its food's or meal's thumbnail. */
+@Composable
+fun entryThumb(e: LogEntryEntity): String? = LocalLibraryThumbs.current.forEntry(e)
+
+@Composable
+private fun TodayScreenBody(vm: DiaryViewModel, onAdd: (MealSlot, AddMode) -> Unit) {
     val day by vm.day.collectAsStateWithLifecycle()
     val entries by vm.entries.collectAsStateWithLifecycle()
     val targets by vm.targets.collectAsStateWithLifecycle()
@@ -383,7 +398,7 @@ private fun EntryRow(e: LogEntryEntity, selecting: Boolean, selected: Boolean, o
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (selecting) Checkbox(checked = selected, onCheckedChange = { onClick() }, modifier = Modifier.testTag("entry_check_${e.id}"))
-        e.photoPath?.let { PhotoThumb(it, Modifier.size(40.dp)); Spacer(Modifier.width(10.dp)) }
+        entryThumb(e)?.let { PhotoThumb(it, Modifier.size(40.dp).testTag("entry_thumb_${e.id}")); Spacer(Modifier.width(10.dp)) }
         Column(Modifier.weight(1f)) {
             Text(e.name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (e.amountLabel.isNotBlank()) Text(e.amountLabel, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -459,44 +474,32 @@ fun QuickAddDialog(slot: MealSlot, onDismiss: () -> Unit, onAdd: (String, Nutrie
 @Composable
 fun EntryEditDialog(entry: LogEntryEntity, onDismiss: () -> Unit, onSave: (LogEntryEntity) -> Unit, onDelete: () -> Unit) {
     var name by remember(entry.id) { mutableStateOf(entry.name) }
-    var amount by remember(entry.id) { mutableStateOf(entry.amountLabel) }
-    var kcal by remember(entry.id) { mutableStateOf(entry.nutrients.kcal.toField()) }
-    var p by remember(entry.id) { mutableStateOf(entry.nutrients.protein.toField()) }
-    var c by remember(entry.id) { mutableStateOf(entry.nutrients.carbs.toField()) }
-    var f by remember(entry.id) { mutableStateOf(entry.nutrients.fat.toField()) }
-    var fiber by remember(entry.id) { mutableStateOf(entry.nutrients.fiber.toField()) }
     var slot by remember(entry.id) { mutableStateOf(entry.slot) }
-    // Sugar and sodium aren't shown; they follow the scale chips.
-    var scaled by remember(entry.id) { mutableStateOf(1.0) }
-    val macroKcal = (p.toAmount() ?: 0.0) * 4 + (c.toAmount() ?: 0.0) * 4 + (f.toAmount() ?: 0.0) * 9
-    val kcalValue = kcal.toAmount()?.takeIf { it > 0 } ?: macroKcal
-
-    fun scale(k: Double) {
-        scaled *= k
-        fun String.times(): String = toAmount()?.let { (it * k).toField() } ?: this
-        kcal = kcal.times(); p = p.times(); c = c.times(); f = f.times(); fiber = fiber.times()
-        amount = if (amount.isBlank()) "× ${com.nutrirecorder.app.data.fmt(k)}" else "$amount × ${com.nutrirecorder.app.data.fmt(k)}"
-    }
+    // Changing the amount scales the calories, macros, weight and label with it.
+    val portion = remember(entry.id) { PortionAmount(entry.amountLabel, entry.grams) }
+    val values = remember(entry.id) { ScaledNutrients(entry.nutrients) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Edit entry") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                entry.photoPath?.let { PhotoThumb(it, Modifier.fillMaxWidth().height(140.dp)) }
+                entryThumb(entry)?.let { PhotoThumb(it, Modifier.fillMaxWidth().height(140.dp)) }
                 OutlinedTextField(name, { name = it }, label = { Text("Name") }, singleLine = true, modifier = Modifier.fillMaxWidth().testTag("edit_name"))
-                OutlinedTextField(amount, { amount = it }, label = { Text("Amount") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                PortionAmountField(portion, values.factor, values::scaleTo, testTag = "edit_amount")
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf(0.5, 1.5, 2.0).forEach { k -> AssistChip(onClick = { scale(k) }, label = { Text("× ${com.nutrirecorder.app.data.fmt(k)}") }) }
+                    listOf(0.5, 1.5, 2.0).forEach { k ->
+                        AssistChip(onClick = { values.scaleTo(values.factor * k) }, label = { Text("× ${com.nutrirecorder.app.data.fmt(k)}") }, modifier = Modifier.testTag("edit_scale_$k"))
+                    }
                 }
-                NumberField("Calories", kcal, { kcal = it }, Modifier.fillMaxWidth(), "kcal", testTag = "edit_kcal")
+                NumberField("Calories", values.kcal, values::editKcal, Modifier.fillMaxWidth(), "kcal", testTag = "edit_kcal")
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    NumberField("Protein", p, { p = it }, Modifier.weight(1f), "g")
-                    NumberField("Carbs", c, { c = it }, Modifier.weight(1f), "g")
+                    NumberField("Protein", values.protein, values::editProtein, Modifier.weight(1f), "g", testTag = "edit_protein")
+                    NumberField("Carbs", values.carbs, values::editCarbs, Modifier.weight(1f), "g", testTag = "edit_carbs")
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    NumberField("Fat", f, { f = it }, Modifier.weight(1f), "g")
-                    NumberField("Fibre", fiber, { fiber = it }, Modifier.weight(1f), "g")
+                    NumberField("Fat", values.fat, values::editFat, Modifier.weight(1f), "g", testTag = "edit_fat")
+                    NumberField("Fibre", values.fiber, values::editFiber, Modifier.weight(1f), "g")
                 }
                 SlotChipsWrapped(slot) { slot = it }
             }
@@ -504,22 +507,15 @@ fun EntryEditDialog(entry: LogEntryEntity, onDismiss: () -> Unit, onSave: (LogEn
         confirmButton = {
             TextButton(
                 modifier = Modifier.testTag("edit_save"),
-                enabled = kcalValue > 0,
+                enabled = values.kcalValue > 0,
                 onClick = {
                     onSave(
                         entry.copy(
                             name = name.trim().ifBlank { entry.name },
-                            amountLabel = amount.trim(),
+                            amountLabel = portion.labelFor(values.factor),
+                            grams = portion.gramsFor(values.factor),
                             slot = slot,
-                            nutrients = entry.nutrients.copy(
-                                sugar = entry.nutrients.sugar?.times(scaled),
-                                sodiumMg = entry.nutrients.sodiumMg?.times(scaled),
-                                kcal = kcalValue,
-                                protein = p.toAmount() ?: 0.0,
-                                carbs = c.toAmount() ?: 0.0,
-                                fat = f.toAmount() ?: 0.0,
-                                fiber = fiber.toAmount(),
-                            ),
+                            nutrients = values.result(),
                         ),
                     )
                 },

@@ -73,6 +73,10 @@ class DiaryViewModel(app: Application) : AndroidViewModel(app) {
     val entries: StateFlow<List<LogEntryEntity>> = _day.flatMapLatest { repo.observeDay(it) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
+    /** Thumbnails of library foods and meals, shown next to the entries logged from them. */
+    val libraryThumbs: StateFlow<com.nutrirecorder.app.data.LibraryThumbs> = repo.observeLibraryThumbs()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), com.nutrirecorder.app.data.LibraryThumbs())
+
     val targets: StateFlow<List<TargetEntity>> = repo.observeTargets()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 

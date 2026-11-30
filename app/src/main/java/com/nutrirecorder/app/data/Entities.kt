@@ -63,6 +63,8 @@ data class FoodEntity(
     val useCount: Int = 0,
     val lastUsedAt: Long = 0,
     val createdAt: Long = System.currentTimeMillis(),
+    /** Its thumbnail, a small JPEG in [com.nutrirecorder.app.ui.Photos.thumbDir]. */
+    val photoPath: String? = null,
 ) {
     /** Units this food can be measured in. */
     val units: List<PortionUnit>
@@ -113,6 +115,8 @@ data class MealEntity(
     val lastUsedAt: Long = 0,
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
+    /** Its thumbnail, a small JPEG in [com.nutrirecorder.app.ui.Photos.thumbDir]. */
+    val photoPath: String? = null,
 )
 
 /** One ingredient of a meal, stored as a snapshot so later edits to the food don't change the meal. */
@@ -236,6 +240,9 @@ data class DayTargetEntity(
     val note: String = "",
     val updatedAt: Long = System.currentTimeMillis(),
 )
+
+/** A library food's or meal's thumbnail. */
+data class Thumb(val id: Long, val photoPath: String)
 
 /** Totals for one day, as returned by the trends query. */
 data class DayTotal(

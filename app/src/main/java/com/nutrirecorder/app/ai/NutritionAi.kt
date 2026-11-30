@@ -148,9 +148,23 @@ object NutritionAi {
         best single estimate rather than a range. Reply with JSON only, no prose and no code fences.
     """.trimIndent()
 
-    fun photoPrompt(hint: String): String = buildString {
-        appendLine("Estimate every distinct food or drink in this photo.")
-        if (hint.isNotBlank()) appendLine("Notes from the person who ate it (trust these over the photo): ${hint.trim()}")
+    /**
+     * The photo request. [hint]: the person's notes or instructions. [current]: an earlier estimate of the same
+     * photo to change as [hint] asks; the answer is then the complete new list.
+     */
+    fun photoPrompt(hint: String, current: List<EstimatedItem> = emptyList()): String = buildString {
+        if (current.isEmpty()) {
+            appendLine("Estimate every distinct food or drink in this photo.")
+            if (hint.isNotBlank()) appendLine("Notes and instructions from the person who ate it (follow them; trust them over the photo): ${hint.trim()}")
+        } else {
+            appendLine("You estimated this photo before. Update the estimate as the person asks. Your current items:")
+            current.forEach { appendLine(jsonLine(listOf("name" to it.name, "grams" to it.grams) + nutrientFields(it.nutrients))) }
+            appendLine(
+                "Reply with the complete updated list: keep each item the request doesn't change with its exact values, " +
+                    "scale an item's nutrients with its new amount, leave out items to remove and add new ones.",
+            )
+            appendLine("The person's request (follow it; trust it over the photo): ${hint.trim()}")
+        }
         appendLine(
             """
             Reply with exactly this JSON shape (numbers only, no units in values):

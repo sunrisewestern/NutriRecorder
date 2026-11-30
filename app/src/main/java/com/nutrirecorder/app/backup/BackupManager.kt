@@ -77,7 +77,7 @@ data class WebDavSettings(val url: String = "", val user: String = "", val passw
  *    password-encrypted for that reason) and the app's preference files (profile, app settings incl.
  *    the USDA key, AI job settings, appearance, WebDAV login).
  *  - data: `entries.jsonl` (the diary), `foods.jsonl`, `meals.jsonl`, `meal_items.jsonl`,
- *    `targets.jsonl`, `day_targets.jsonl`. Food photos are not included.
+ *    `targets.jsonl`, `day_targets.jsonl`. Photos and food / meal thumbnails are not included.
  * The zip is optionally encrypted with [BackupCrypto] (required for config).
  */
 class BackupManager(private val context: Context) {
@@ -248,6 +248,9 @@ class BackupManager(private val context: Context) {
         val restoredIds = HashSet<String>()
         val now = System.currentTimeMillis()
         val photoDir = com.nutrirecorder.app.ui.Photos.dir(context).canonicalPath + File.separator
+        val thumbDir = com.nutrirecorder.app.ui.Photos.thumbDir(context).canonicalPath + File.separator
+        // Thumbnails aren't in backups either; same rule as entry photos, inside the thumbnail folder.
+        fun thumb(path: String?) = path?.takeIf { p -> File(p).let { it.isFile && it.canonicalPath.startsWith(thumbDir) } }
         app.database.withTransaction {
             // Versions already used on this phone: a restored entry must go above them, or Health
             // Connect would ignore its write as older than what it has.
@@ -274,8 +277,8 @@ class BackupManager(private val context: Context) {
             restoredIds.chunked(500).forEach { outbox.clear(it) }
 
             dao.deleteMealItems(); dao.deleteMeals(); dao.deleteFoods(); dao.deleteTargets(); dao.deleteDayTargets()
-            readLines(z, FOODS, 500, FoodEntity::class.java) { b, _ -> dao.insertFoods(b) }
-            readLines(z, MEALS, 500, MealEntity::class.java) { b, _ -> dao.insertMeals(b) }
+            readLines(z, FOODS, 500, FoodEntity::class.java) { b, _ -> dao.insertFoods(b.map { it.copy(photoPath = thumb(it.photoPath)) }) }
+            readLines(z, MEALS, 500, MealEntity::class.java) { b, _ -> dao.insertMeals(b.map { it.copy(photoPath = thumb(it.photoPath)) }) }
             readLines(z, MEAL_ITEMS, 500, MealItemEntity::class.java) { b, _ -> dao.insertMealItems(b) }
             // Gson skips constructor defaults: an older backup without weekday plans gets "" here, not null.
             readLines(z, TARGETS, 500, TargetEntity::class.java) { b, _ -> dao.insertTargets(b.map { @Suppress("SENSELESS_COMPARISON") if (it.weekdays == null) it.copy(weekdays = "") else it }) }

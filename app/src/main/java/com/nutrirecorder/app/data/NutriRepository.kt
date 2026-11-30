@@ -215,6 +215,18 @@ class NutriRepository(
         dir.listFiles()?.filter { it.isFile && it.absolutePath !in used && it.lastModified() < cutoff }?.forEach { it.delete() }
     }
 
+    /** Thumbnail files in [dir] that no food or meal uses any more, older than [minAgeMs] (replaced, removed or never saved). */
+    suspend fun purgeOrphanThumbs(dir: File, minAgeMs: Long = 24 * 3600_000L) = withContext(Dispatchers.IO) {
+        val used = (foods.photoPaths() + meals.photoPaths()).toSet()
+        val cutoff = System.currentTimeMillis() - minAgeMs
+        dir.listFiles()?.filter { it.isFile && it.absolutePath !in used && it.lastModified() < cutoff }?.forEach { it.delete() }
+    }
+
+    /** Thumbnails of library foods and meals by id, for diary entries logged from them. */
+    fun observeLibraryThumbs(): Flow<LibraryThumbs> = combine(foods.observeThumbs(), meals.observeThumbs()) { f, m ->
+        LibraryThumbs(f.associate { it.id to it.photoPath }, m.associate { it.id to it.photoPath })
+    }
+
     // ---- Foods ----
 
     fun observeFoods(): Flow<List<FoodEntity>> = foods.observeAll()
@@ -292,5 +304,17 @@ class NutriRepository(
     suspend fun resolvedTarget(day: LocalDate): ResolvedTarget? {
         val base = targets.forDay(day.toEpochDay()) ?: return null
         return listOf(base).resolve(day, dayTargets.forDay(day.toEpochDay())?.let { mapOf(it.epochDay to it) }.orEmpty())
+    }
+}
+
+/** Thumbnails of library foods and meals by id. */
+data class LibraryThumbs(val foods: Map<Long, String> = emptyMap(), val meals: Map<Long, String> = emptyMap()) {
+    /** The picture for diary entry [e]: its own photo, else the thumbnail of the food or meal it was logged from. */
+    fun forEntry(e: LogEntryEntity): String? = e.photoPath ?: e.refId?.let { id ->
+        when (e.source) {
+            EntrySource.FOOD -> foods[id]
+            EntrySource.MEAL -> meals[id]
+            else -> null
+        }
     }
 }

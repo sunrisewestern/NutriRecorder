@@ -96,6 +96,7 @@ import com.nutrirecorder.app.data.MealItemEntity
 import com.nutrirecorder.app.data.MealSlot
 import com.nutrirecorder.app.data.MealWithItems
 import com.nutrirecorder.app.data.Nutrients
+import com.nutrirecorder.app.data.PortionAmount
 import com.nutrirecorder.app.data.fmt
 import com.nutrirecorder.app.data.fmtKcal
 import com.nutrirecorder.app.food.FoodHit
@@ -201,6 +202,7 @@ fun FoodRow(f: FoodEntity, onClick: () -> Unit, trailing: @Composable (() -> Uni
         Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable(onClick = onClick).padding(vertical = 8.dp, horizontal = 4.dp).testTag("food_${f.id}_${f.sourceId}"),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        f.photoPath?.let { PhotoThumb(it, Modifier.size(44.dp).testTag("food_thumb_${f.id}")); Spacer(Modifier.size(10.dp)) }
         Column(Modifier.weight(1f)) {
             Text(f.name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(
@@ -243,6 +245,7 @@ fun MealRow(m: MealWithItems, onClick: () -> Unit, trailing: @Composable (() -> 
         Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable(onClick = onClick).padding(vertical = 8.dp, horizontal = 4.dp).testTag("meal_${m.meal.id}"),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        m.meal.photoPath?.let { PhotoThumb(it, Modifier.size(44.dp).testTag("meal_thumb_${m.meal.id}")); Spacer(Modifier.size(10.dp)) }
         Column(Modifier.weight(1f)) {
             Text(m.meal.name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
             val per = if (m.meal.servings != 1.0) " per serving (makes ${fmt(m.meal.servings)})" else ""
@@ -636,6 +639,8 @@ fun FoodEditorContent(
     var fiber by rememberSaveable { mutableStateOf(initial.nutrients.fiber.toField()) }
     var sugar by rememberSaveable { mutableStateOf(initial.nutrients.sugar.toField()) }
     var sodium by rememberSaveable { mutableStateOf(initial.nutrients.sodiumMg.toField()) }
+    var photoPath by rememberSaveable { mutableStateOf(initial.photoPath) }
+    val context = LocalContext.current
     val macroKcal = (p.toAmount() ?: 0.0) * 4 + (c.toAmount() ?: 0.0) * 4 + (f.toAmount() ?: 0.0) * 9
     val resolvedKcal = kcal.toAmount()?.takeIf { it > 0 } ?: macroKcal
     val valid = name.isNotBlank() && resolvedKcal > 0
@@ -668,6 +673,9 @@ fun FoodEditorContent(
             "${if (sg.fromLabel) "Read from the label" else if (r.adjusted) "Adjusted" else "Filled in"} by ${r.providerLabel}. Check the values before saving.",
             sg.notes,
         ).filter { it.isNotBlank() }.joinToString(" ")
+        // The photos go away with the answer; the first one becomes the picture, unless that was only the label.
+        val photos = aiPhotos?.paths.orEmpty()
+        if (photoPath == null && photos.isNotEmpty() && !(sg.fromLabel && photos.size == 1)) photoPath = thumbnailOf(context, photos.first())
         onAiDone()
     }
 
@@ -704,6 +712,7 @@ fun FoodEditorContent(
             }
             OutlinedTextField(name, { name = it }, label = { Text("Name") }, singleLine = true, modifier = Modifier.fillMaxWidth().testTag("food_name"))
             OutlinedTextField(brand, { brand = it }, label = { Text("Brand (optional)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            ThumbnailRow(photoPath, { photoPath = it }, tag = "food")
             initial.sourceId?.takeIf { initial.source == FoodSource.CUSTOM }?.let { Text("Barcode $it", style = MaterialTheme.typography.bodySmall) }
             if (initial.source != FoodSource.CUSTOM) Text("From ${initial.source.label}; your edits are kept.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Text("Values are", style = MaterialTheme.typography.labelLarge)
@@ -750,6 +759,7 @@ fun FoodEditorContent(
                                 sodiumMg = sodium.toAmount(),
                             ),
                             favorite = if (isNew) true else initial.favorite,
+                            photoPath = photoPath,
                         ),
                     )
                 },
@@ -834,6 +844,8 @@ fun MealEditorContent(
     var name by rememberSaveable { mutableStateOf(initial?.meal?.name.orEmpty()) }
     var servings by rememberSaveable { mutableStateOf(fmt(initial?.meal?.servings ?: 1.0)) }
     var notes by rememberSaveable { mutableStateOf(initial?.meal?.notes.orEmpty()) }
+    var photoPath by rememberSaveable { mutableStateOf(initial?.meal?.photoPath) }
+    val context = LocalContext.current
     var picking by remember { mutableStateOf(false) }
     var portionFor by remember { mutableStateOf<FoodEntity?>(null) }
     var editItem by remember { mutableStateOf<Int?>(null) }
@@ -867,6 +879,8 @@ fun MealEditorContent(
             if (sg.servingsGiven) servings = fmt(sg.servings)
             aiNote = listOf("Updated by ${r.providerLabel}: ${updated.size} ingredient(s). Check them before saving.", sg.notes).filter { it.isNotBlank() }.joinToString(" ")
         }
+        // The photos go away with the answer; the first one becomes the meal's picture if it has none.
+        aiPhotos?.paths?.firstOrNull()?.let { if (photoPath == null) photoPath = thumbnailOf(context, it) }
         onAiDone()
     }
 
@@ -909,6 +923,7 @@ fun MealEditorContent(
                     }
                 }
                 item { OutlinedTextField(name, { name = it }, label = { Text("Meal name") }, singleLine = true, modifier = Modifier.fillMaxWidth().testTag("meal_name")) }
+                item { ThumbnailRow(photoPath, { photoPath = it }, tag = "meal") }
                 item {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         NumberField("Makes servings", servings, { servings = it }, Modifier.weight(1f), testTag = "meal_makes")
@@ -942,7 +957,7 @@ fun MealEditorContent(
                     Button(
                         onClick = {
                             onSave(
-                                (initial?.meal ?: MealEntity(name = "")).copy(name = name.trim(), notes = notes.trim(), servings = servings.toAmount()?.takeIf { it > 0 } ?: 1.0),
+                                (initial?.meal ?: MealEntity(name = "")).copy(name = name.trim(), notes = notes.trim(), servings = servings.toAmount()?.takeIf { it > 0 } ?: 1.0, photoPath = photoPath),
                                 items.toList(),
                             )
                         },
@@ -1025,47 +1040,40 @@ private fun IngredientPicker(
 @Composable
 private fun ItemValuesDialog(initial: MealItemEntity?, onDismiss: () -> Unit, onSave: (MealItemEntity) -> Unit) {
     var name by remember { mutableStateOf(initial?.name.orEmpty()) }
+    // A new ingredient is typed in; an existing one changes amount with its values scaling along.
     var amount by remember { mutableStateOf(initial?.amountLabel.orEmpty()) }
     var grams by remember { mutableStateOf(initial?.grams.toField()) }
-    var kcal by remember { mutableStateOf(initial?.nutrients?.kcal.toField()) }
-    var p by remember { mutableStateOf(initial?.nutrients?.protein.toField()) }
-    var c by remember { mutableStateOf(initial?.nutrients?.carbs.toField()) }
-    var f by remember { mutableStateOf(initial?.nutrients?.fat.toField()) }
-    val macroKcal = (p.toAmount() ?: 0.0) * 4 + (c.toAmount() ?: 0.0) * 4 + (f.toAmount() ?: 0.0) * 9
+    val portion = remember { initial?.let { PortionAmount(it.amountLabel, it.grams) } }
+    val values = remember { ScaledNutrients(initial?.nutrients ?: Nutrients(), blank = initial == null) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(if (initial == null) "Ingredient" else "Edit ingredient") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(name, { name = it }, label = { Text("Name") }, singleLine = true, modifier = Modifier.fillMaxWidth().testTag("item_name"))
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (portion != null) PortionAmountField(portion, values.factor, values::scaleTo, testTag = "item_amount")
+                else Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     OutlinedTextField(amount, { amount = it }, label = { Text("Amount") }, singleLine = true, modifier = Modifier.weight(1f))
-                    NumberField("Weight", grams, { grams = it }, Modifier.weight(1f), "g")
+                    NumberField("Weight", grams, { grams = it }, Modifier.weight(1f), "g", testTag = "item_grams")
                 }
-                NumberField("Calories", kcal, { kcal = it }, Modifier.fillMaxWidth(), "kcal", testTag = "item_kcal")
+                NumberField("Calories", values.kcal, values::editKcal, Modifier.fillMaxWidth(), "kcal", testTag = "item_kcal")
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    NumberField("Protein", p, { p = it }, Modifier.weight(1f), "g")
-                    NumberField("Carbs", c, { c = it }, Modifier.weight(1f), "g")
-                    NumberField("Fat", f, { f = it }, Modifier.weight(1f), "g")
+                    NumberField("Protein", values.protein, values::editProtein, Modifier.weight(1f), "g", testTag = "item_protein")
+                    NumberField("Carbs", values.carbs, values::editCarbs, Modifier.weight(1f), "g", testTag = "item_carbs")
+                    NumberField("Fat", values.fat, values::editFat, Modifier.weight(1f), "g", testTag = "item_fat")
                 }
             }
         },
         confirmButton = {
             TextButton(
-                enabled = name.isNotBlank() && (kcal.toAmount()?.takeIf { it > 0 } ?: macroKcal) > 0,
+                enabled = name.isNotBlank() && values.kcalValue > 0,
                 onClick = {
-                    val newKcal = kcal.toAmount()?.takeIf { it > 0 } ?: macroKcal
-                    // Fibre, sugar and sodium aren't edited here; keep them in proportion to the calories.
-                    val oldKcal = initial?.nutrients?.kcal ?: 0.0
-                    val k = if (oldKcal > 0) newKcal / oldKcal else 1.0
                     onSave(
                         MealItemEntity(
                             mealId = initial?.mealId ?: 0, position = initial?.position ?: 0, name = name.trim(),
-                            amountLabel = amount.trim().ifBlank { grams.toAmount()?.let { "${fmt(it)} g" }.orEmpty() },
-                            grams = grams.toAmount(),
-                            nutrients = (initial?.nutrients ?: Nutrients()).scale(k).copy(
-                                kcal = newKcal, protein = p.toAmount() ?: 0.0, carbs = c.toAmount() ?: 0.0, fat = f.toAmount() ?: 0.0,
-                            ),
+                            amountLabel = portion?.labelFor(values.factor) ?: amount.trim().ifBlank { grams.toAmount()?.let { "${fmt(it)} g" }.orEmpty() },
+                            grams = if (portion != null) portion.gramsFor(values.factor) else grams.toAmount(),
+                            nutrients = values.result(),
                             foodId = initial?.foodId,
                         ),
                     )
@@ -1289,6 +1297,67 @@ private fun PhotoPicker(photos: PhotoAttachments, source: PhotoSource, tag: Stri
         Text(if (photos.preparing > 1) "Preparing ${photos.preparing} photos…" else "Preparing the photo…", style = MaterialTheme.typography.bodySmall)
     }
     source.error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+}
+
+/** A thumbnail copy of photo file [path], or null if it can't be read. */
+private suspend fun thumbnailOf(context: Context, path: String): String? = try {
+    Photos.thumbnail(context, Uri.fromFile(File(path)))
+} catch (e: kotlinx.coroutines.CancellationException) {
+    throw e
+} catch (_: Exception) {
+    null
+}
+
+/**
+ * The picture of a food or meal, shown next to it in lists and in the diary: take, pick or remove it.
+ * [onChange] gets the new thumbnail's path (in [Photos.thumbDir]) or null. Tags start with [tag]: `${tag}_thumb`, …
+ */
+@Composable
+fun ThumbnailRow(path: String?, onChange: (String?) -> Unit, tag: String) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val source = rememberPhotoSource { uri, captured ->
+        busy = true
+        error = null
+        scope.launch {
+            try {
+                onChange(Photos.thumbnail(context, uri))
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                error = e.message ?: "Couldn't read the photo"
+            } finally {
+                captured?.delete()
+                busy = false
+            }
+        }
+    }
+    Row(Modifier.fillMaxWidth().testTag("${tag}_thumb_row"), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Box(
+            Modifier.size(64.dp).clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.surfaceVariant)
+                .clickable(enabled = !busy) { source.capture() },
+            contentAlignment = Alignment.Center,
+        ) {
+            when {
+                busy -> CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                path != null -> PhotoThumb(path, Modifier.matchParentSize().testTag("${tag}_thumb"))
+                else -> Icon(Icons.Filled.Add, "Add a picture", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        Column(Modifier.weight(1f)) {
+            Text("Picture", style = MaterialTheme.typography.labelLarge)
+            Row {
+                TextButton(onClick = source::capture, enabled = !busy, modifier = Modifier.testTag("${tag}_thumb_take")) { Text(if (path == null) "Camera" else "Retake") }
+                TextButton(onClick = { source.pick(1) }, enabled = !busy, modifier = Modifier.testTag("${tag}_thumb_pick")) { Text("Gallery") }
+                if (path != null) TextButton(onClick = { onChange(null) }, enabled = !busy, modifier = Modifier.testTag("${tag}_thumb_remove")) {
+                    Text("Remove", color = MaterialTheme.colorScheme.error)
+                }
+            }
+            (error ?: source.error)?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+        }
+    }
 }
 
 /** A small square crop of a photo in the cache. */

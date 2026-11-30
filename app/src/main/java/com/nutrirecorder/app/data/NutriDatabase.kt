@@ -90,6 +90,9 @@ interface FoodDao {
 
     @Query("UPDATE foods SET useCount = useCount + 1, lastUsedAt = :now WHERE id = :id")
     suspend fun markUsed(id: Long, now: Long = System.currentTimeMillis())
+
+    @Query("SELECT id, photoPath FROM foods WHERE photoPath IS NOT NULL") fun observeThumbs(): Flow<List<Thumb>>
+    @Query("SELECT DISTINCT photoPath FROM foods WHERE photoPath IS NOT NULL") suspend fun photoPaths(): List<String>
 }
 
 @Dao
@@ -110,6 +113,9 @@ interface MealDao {
 
     @Query("UPDATE meals SET useCount = useCount + 1, lastUsedAt = :now WHERE id = :id")
     suspend fun markUsed(id: Long, now: Long = System.currentTimeMillis())
+
+    @Query("SELECT id, photoPath FROM meals WHERE photoPath IS NOT NULL") fun observeThumbs(): Flow<List<Thumb>>
+    @Query("SELECT DISTINCT photoPath FROM meals WHERE photoPath IS NOT NULL") suspend fun photoPaths(): List<String>
 
     /** Saves a meal and replaces its ingredient list. Returns the meal id. */
     @Transaction
@@ -176,10 +182,10 @@ interface BackupDao {
         LogEntryEntity::class, HcPendingDelete::class, FoodEntity::class, MealEntity::class,
         MealItemEntity::class, TargetEntity::class, AiProviderEntity::class, DayTargetEntity::class,
     ],
-    version = 2,
+    version = 3,
     exportSchema = true,
-    // 2: weekday plans on targets, per-day targets.
-    autoMigrations = [androidx.room.AutoMigration(from = 1, to = 2)],
+    // 2: weekday plans on targets, per-day targets. 3: food and meal thumbnails.
+    autoMigrations = [androidx.room.AutoMigration(from = 1, to = 2), androidx.room.AutoMigration(from = 2, to = 3)],
 )
 abstract class NutriDatabase : RoomDatabase() {
     abstract fun entryDao(): EntryDao
