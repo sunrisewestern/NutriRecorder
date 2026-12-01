@@ -234,4 +234,43 @@ class EditAmountAndThumbnailsTest {
         made += f
         assertTrue(f.isFile && f.parentFile == Photos.thumbDir(ctx))
     }
+
+    @Test fun tappingAPictureShowsItLarge() {
+        val pic = testPhoto("viewer")
+        rule.setContent {
+            NutriRecorderTheme {
+                FoodEditorContent(
+                    initial = FoodEntity(id = 7, name = "Sourdough", nutrients = Nutrients(250.0, 9.0, 48.0, 1.5), photoPath = pic),
+                    isNew = false, onClose = {}, onSave = {}, onDelete = {},
+                )
+            }
+        }
+        rule.onNodeWithTag("photo_viewer").assertDoesNotExist()
+        rule.onNodeWithTag("food_thumb_box").performClick()
+        rule.onNodeWithTag("photo_viewer_image").assertIsDisplayed()
+        rule.onNodeWithTag("photo_viewer_close").performClick()
+        rule.onNodeWithTag("photo_viewer").assertDoesNotExist()
+        // A tap on the picture closes it too.
+        rule.onNodeWithTag("food_thumb_box").performClick()
+        rule.onNodeWithTag("photo_viewer_image").performClick()
+        rule.onNodeWithTag("photo_viewer").assertDoesNotExist()
+        // Still a picture after viewing it (nothing was retaken or removed).
+        rule.onNodeWithTag("food_thumb", useUnmergedTree = true).assertIsDisplayed()
+    }
+
+    @Test fun tappingAnEntrysPhotoShowsItLarge() {
+        val pic = testPhoto("entry_viewer")
+        rule.setContent {
+            NutriRecorderTheme {
+                CompositionLocalProvider(LocalLibraryThumbs provides LibraryThumbs(foods = mapOf(7L to pic))) {
+                    EntryEditDialog(entry("1 × slice (30 g)", 30.0, Nutrients(75.0, 3.0, 14.0, 0.5)), onDismiss = {}, onSave = {}, onDelete = {})
+                }
+            }
+        }
+        rule.onNodeWithTag("edit_photo").performClick()
+        rule.onNodeWithTag("photo_viewer_image").assertIsDisplayed()
+        rule.onNodeWithTag("photo_viewer_close").performClick()
+        rule.onNodeWithTag("photo_viewer").assertDoesNotExist()
+        rule.onNodeWithTag("edit_name").assertIsDisplayed()
+    }
 }

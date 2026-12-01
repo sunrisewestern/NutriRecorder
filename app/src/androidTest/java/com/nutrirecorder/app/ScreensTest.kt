@@ -549,6 +549,7 @@ class ScreensTest {
         rule.waitForIdle()
         assertEquals(2, items.size)
         rule.onNodeWithTag("meal_name").assertTextContains("Salmon rice bowl")
+        rule.onNodeWithTag("meal_editor_list").performScrollToNode(hasTestTag("meal_per_serving"))
         rule.onNodeWithTag("meal_per_serving").assertTextContains("484", substring = true)
     }
 

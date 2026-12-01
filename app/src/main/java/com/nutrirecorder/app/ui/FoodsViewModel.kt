@@ -254,6 +254,19 @@ class FoodsViewModel(app: Application) : AndroidViewModel(app) {
         try { return block(copies) } finally { copies.forEach { it.delete() } }
     }
 
+    /** Draws a picture for a food or meal and returns its thumbnail's path (in [Photos.thumbDir]). */
+    suspend fun drawPicture(prompt: String): String {
+        val bytes = nutri.ai.drawPicture(prompt)
+        val ctx = getApplication<Application>()
+        val tmp = Photos.newTempFile(ctx)
+        try {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { tmp.writeBytes(bytes) }
+            return Photos.thumbnail(ctx, android.net.Uri.fromFile(tmp))
+        } finally {
+            tmp.delete()
+        }
+    }
+
     /** Sends one "fill in" request: with the attached photos to the image model, else as text. */
     private suspend fun describe(prompt: (photos: Int) -> String): AiService.Reply = withCopies(aiPhotos) { photos ->
         nutri.ai.complete(

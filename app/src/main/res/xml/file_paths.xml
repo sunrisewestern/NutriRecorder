@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- The camera app writes the full-size photo to cache/captures; the app keeps a downscaled copy in files/photos. -->
+<!-- The camera app writes the full-size photo to cache/captures; the app keeps a downscaled copy in files/photos.
+     Downloaded update APKs (cache/updates) are handed to the system installer (see UpdateManager). -->
 <paths>
     <cache-path name="captures" path="captures/" />
+    <cache-path name="updates" path="updates/" />
 </paths>

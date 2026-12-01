@@ -103,7 +103,10 @@ fun AppRoot(
     photoVm: PhotoViewModel = viewModel(),
     profileVm: ProfileViewModel = viewModel(),
     settingsVm: SettingsViewModel = viewModel(),
+    updateVm: com.nutrirecorder.app.update.UpdateViewModel = viewModel(),
 ) {
+    LaunchedEffect(Unit) { updateVm.checkOnLaunch() }
+    com.nutrirecorder.app.update.UpdateDialog(updateVm)
     var tab by rememberSaveable { mutableIntStateOf(Tab.TODAY.ordinal) }
     var overlay by rememberSaveable(stateSaver = Overlay.Saver) { mutableStateOf<Overlay?>(null) }
     // Kept here so returning from an editor shows the same Foods section.

@@ -3,11 +3,19 @@ package com.nutrirecorder.app.food
 import com.nutrirecorder.app.data.FoodEntity
 import com.nutrirecorder.app.data.FoodSource
 import com.nutrirecorder.app.data.Nutrients
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
@@ -52,8 +60,15 @@ object FoodHttp {
         .addInterceptor { chain -> chain.proceed(chain.request().newBuilder().header("User-Agent", USER_AGENT).build()) }
         .build()
 
-    suspend fun getJson(http: OkHttpClient, url: String): JSONObject = withContext(Dispatchers.IO) {
-        http.newCall(Request.Builder().url(url).get().build()).execute().use { r ->
+    suspend fun getJson(http: OkHttpClient, url: String): JSONObject = call(http, Request.Builder().url(url).get().build())
+
+    /** POSTs [body] as JSON. */
+    suspend fun postJson(http: OkHttpClient, url: String, body: JSONObject, headers: Map<String, String> = emptyMap()): JSONObject =
+        call(http, Request.Builder().url(url).apply { headers.forEach { (k, v) -> header(k, v) } }
+            .post(body.toString().toRequestBody("application/json".toMediaType())).build())
+
+    private suspend fun call(http: OkHttpClient, request: Request): JSONObject = withContext(Dispatchers.IO) {
+        http.newCall(request).execute().use { r ->
             val body = r.body?.string().orEmpty()
             when {
                 r.code == 429 -> throw FoodApiException("Too many searches for now (rate limit). Try again later.")
@@ -83,9 +98,53 @@ object OffParser {
     val PRODUCT_FIELDS = listOf("code", "product_name", "product_name_en", "generic_name", "brands", "nutriments", "serving_size", "serving_quantity", "quantity")
 
     /** Codes in the order Search-a-licious ranked them. */
-    fun searchCodes(json: JSONObject): List<String> {
+    fun searchCodes(json: JSONObject): List<String> = searchHits(json).map { it.first }
+
+    /**
+     * Search-a-licious hits in rank order: the code and the product when the hit already carries
+     * its nutrients (most don't: the search index often has no `nutriments`).
+     */
+    fun searchHits(json: JSONObject): List<Pair<String, FoodHit?>> {
         val hits = json.optJSONArray("hits") ?: return emptyList()
-        return (0 until hits.length()).mapNotNull { hits.optJSONObject(it)?.str("code")?.takeIf { c -> c.isNotBlank() } }.distinct()
+        return (0 until hits.length()).mapNotNull { i ->
+            val h = hits.optJSONObject(i) ?: return@mapNotNull null
+            val code = h.str("code").ifBlank { return@mapNotNull null }
+            code to product(h)
+        }.distinctBy { it.first }
+    }
+
+    /**
+     * Fills in the hits that came without nutrients by looking each one up ([lookup], at most
+     * [maxLookups] of them, [parallel] at a time: Open Food Facts answers 429 to bursts).
+     * Hits whose lookup fails or finds no nutrition data are dropped; the order is kept.
+     * Throws the first lookup error only when nothing at all could be shown.
+     */
+    suspend fun fillMissing(
+        hits: List<Pair<String, FoodHit?>>,
+        maxLookups: Int = 12,
+        parallel: Int = 3,
+        lookup: suspend (String) -> FoodHit?,
+    ): List<FoodHit> = coroutineScope {
+        val gate = Semaphore(parallel)
+        val missing = hits.filter { it.second == null }.map { it.first }.take(maxLookups).toSet()
+        var firstError: Exception? = null
+        val found = missing.map { code ->
+            async {
+                gate.withPermit {
+                    try {
+                        code to lookup(code)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        if (firstError == null) firstError = e
+                        code to null
+                    }
+                }
+            }
+        }.awaitAll().toMap()
+        val out = hits.mapNotNull { (code, hit) -> hit ?: found[code] }
+        if (out.isEmpty()) firstError?.let { throw it }
+        out
     }
 
     fun products(json: JSONObject): List<FoodHit> {
@@ -150,22 +209,19 @@ object OffParser {
 }
 
 class OpenFoodFactsClient(private val http: OkHttpClient = FoodHttp.client) {
+    /**
+     * Text search through Search-a-licious. Its index often lacks nutrients, so those hits are
+     * looked up one by one (/api/v2/product). The batch lookup (/api/v2/search?code=…) is no
+     * longer used: Open Food Facts answers it with 503 "temporarily unavailable".
+     */
     suspend fun search(query: String, limit: Int = 20): List<FoodHit> {
         val searchUrl = "https://search.openfoodfacts.org/search".toHttpUrl().newBuilder()
             .addQueryParameter("q", query)
             .addQueryParameter("page_size", limit.toString())
-            .addQueryParameter("fields", "code,product_name")
-            .build().toString()
-        val codes = OffParser.searchCodes(FoodHttp.getJson(http, searchUrl))
-        if (codes.isEmpty()) return emptyList()
-        // Search-a-licious has no nutrients; fetch them for all hits in one structured query.
-        val detailUrl = "https://world.openfoodfacts.org/api/v2/search".toHttpUrl().newBuilder()
-            .addQueryParameter("code", codes.joinToString(","))
             .addQueryParameter("fields", OffParser.PRODUCT_FIELDS.joinToString(","))
-            .addQueryParameter("page_size", codes.size.toString())
             .build().toString()
-        val byCode = OffParser.products(FoodHttp.getJson(http, detailUrl)).associateBy { it.sourceId }
-        return codes.mapNotNull { byCode[it] }
+        val hits = OffParser.searchHits(FoodHttp.getJson(http, searchUrl))
+        return OffParser.fillMissing(hits) { barcode(it) }
     }
 
     suspend fun barcode(code: String): FoodHit? {
@@ -194,6 +250,13 @@ object UsdaParser {
     private const val SUGARS = 2000
     private const val SUGARS_NLEA = 1063
     private const val SODIUM = 1093
+
+    val DATA_TYPES = listOf("Foundation", "SR Legacy", "Survey (FNDDS)", "Branded")
+
+    fun searchBody(query: String, pageSize: Int): JSONObject = JSONObject()
+        .put("query", query)
+        .put("pageSize", pageSize)
+        .put("dataType", JSONArray(DATA_TYPES))
 
     fun search(json: JSONObject): List<FoodHit> {
         val foods = json.optJSONArray("foods") ?: return emptyList()
@@ -248,13 +311,17 @@ object UsdaParser {
 }
 
 class UsdaClient(private val apiKey: () -> String, private val http: OkHttpClient = FoodHttp.client) {
+    /**
+     * POST with a JSON body: the GET form with `dataType=Foundation,SR Legacy,…` in one parameter
+     * is now refused with HTTP 400. The key goes in a header so it stays out of URLs.
+     */
     suspend fun search(query: String, pageSize: Int = 25): List<FoodHit> {
-        val url = "https://api.nal.usda.gov/fdc/v1/foods/search".toHttpUrl().newBuilder()
-            .addQueryParameter("query", query)
-            .addQueryParameter("pageSize", pageSize.toString())
-            .addQueryParameter("dataType", "Foundation,SR Legacy,Survey (FNDDS),Branded")
-            .addQueryParameter("api_key", apiKey().ifBlank { "DEMO_KEY" })
-            .build().toString()
-        return UsdaParser.search(FoodHttp.getJson(http, url))
+        val body = UsdaParser.searchBody(query, pageSize)
+        val json = FoodHttp.postJson(http, URL, body, mapOf("X-Api-Key" to apiKey().ifBlank { "DEMO_KEY" }))
+        return UsdaParser.search(json)
+    }
+
+    private companion object {
+        const val URL = "https://api.nal.usda.gov/fdc/v1/foods/search"
     }
 }

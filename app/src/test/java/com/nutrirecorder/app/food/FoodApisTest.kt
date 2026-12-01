@@ -87,4 +87,56 @@ class FoodApisTest {
         val hit = UsdaParser.food(j("""{"fdcId":2,"description":"Bread","servingSize":1,"servingSizeUnit":"slice","foodNutrients":[{"nutrientId":1008,"value":250}]}"""))!!
         assertNull(hit.servingGrams)
     }
+
+    @Test fun offSearchHitsKeepRankAndUseNutrientsWhenPresent() {
+        val hits = OffParser.searchHits(
+            j("""{"hits":[{"code":"931","product_name":"Greek Yogurt","brands":["xx:Chobani"]},
+                {"code":"301","product_name":"Skyr","nutriments":{"energy-kcal_100g":63,"proteins_100g":11}},{"code":"931"},{"product_name":"no code"}]}"""),
+        )
+        assertEquals(listOf("931", "301"), hits.map { it.first })
+        assertNull(hits[0].second)
+        assertEquals(63.0, hits[1].second!!.per100.kcal, 0.0)
+    }
+
+    private fun hit(code: String, kcal: Double) = FoodHit(FoodSource.OFF, code, "Food $code", "", com.nutrirecorder.app.data.Nutrients(kcal = kcal))
+
+    @Test fun offMissingNutrientsAreLookedUpInOrderAndFailuresDropped() = kotlinx.coroutines.runBlocking {
+        val asked = java.util.Collections.synchronizedList(mutableListOf<String>())
+        var running = 0
+        var maxRunning = 0
+        val out = OffParser.fillMissing(
+            listOf("a" to null, "b" to hit("b", 2.0), "c" to null, "d" to null, "e" to null),
+            maxLookups = 3,
+            parallel = 2,
+        ) { code ->
+            asked += code
+            synchronized(this@FoodApisTest) { running++; maxRunning = maxOf(maxRunning, running) }
+            kotlinx.coroutines.delay(20)
+            synchronized(this@FoodApisTest) { running-- }
+            when (code) {
+                "c" -> throw FoodApiException("HTTP 429")
+                "d" -> null
+                else -> hit(code, 1.0)
+            }
+        }
+        assertEquals(listOf("a", "b"), out.map { it.sourceId })
+        assertEquals(setOf("a", "c", "d"), asked.toSet()) // "e" is past maxLookups
+        assertEquals(true, maxRunning <= 2)
+    }
+
+    @Test fun offLookupErrorIsReportedOnlyWhenNothingFound() = kotlinx.coroutines.runBlocking {
+        val e = runCatching {
+            OffParser.fillMissing(listOf("a" to null)) { throw FoodApiException("The service is busy. Try again in a minute.") }
+        }.exceptionOrNull()
+        assertEquals("The service is busy. Try again in a minute.", e?.message)
+        assertEquals(emptyList<FoodHit>(), OffParser.fillMissing(emptyList()) { error("not called") })
+    }
+
+    @Test fun usdaSearchBodySendsDataTypesAsAList() {
+        val b = UsdaParser.searchBody("greek yogurt", 25)
+        assertEquals("greek yogurt", b.getString("query"))
+        assertEquals(25, b.getInt("pageSize"))
+        val types = b.getJSONArray("dataType")
+        assertEquals(listOf("Foundation", "SR Legacy", "Survey (FNDDS)", "Branded"), (0 until types.length()).map { types.getString(it) })
+    }
 }

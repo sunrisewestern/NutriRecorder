@@ -8,6 +8,7 @@ enum class AiTask(val label: String, val description: String) {
     TARGETS("Targets", "Suggesting calorie and macro targets from your profile and training"),
     DESCRIBE("Food & meal help", "Filling in a new food or building a meal from your description"),
     DAILY("Daily adjustment", "Small changes to one day's targets for that day's training or plans"),
+    PICTURE("Food pictures", "Drawing a picture for a food or meal (needs an image model: OpenAI gpt-image or Gemini image; Claude and ChatGPT sign-in can't draw)"),
 }
 
 /**

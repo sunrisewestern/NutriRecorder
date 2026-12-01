@@ -40,6 +40,12 @@ class AiService(private val context: Context, private val dao: ProviderDao) {
         return Reply(out.toString(), "${p.name} · ${p.model.ifBlank { "default model" }}")
     }
 
+    /** Draws [prompt] with the provider for [AiTask.PICTURE]; returns the image file's bytes. */
+    suspend fun drawPicture(prompt: String): ByteArray {
+        val p = ImageGen.pick(TaskModels.load(context), dao.all())
+        return ImageGen.draw(LlmClients.http, config(p), prompt)
+    }
+
     suspend fun listModels(p: AiProviderEntity): List<String> = LlmClients.forProtocol(p.protocol).listModels(config(p))
 
     suspend fun save(p: AiProviderEntity): Long = dao.upsert(p)

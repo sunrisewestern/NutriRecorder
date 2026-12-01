@@ -418,6 +418,44 @@ fun PhotoThumb(path: String, modifier: Modifier = Modifier) {
     if (bmp != null) Image(bmp, contentDescription = "Food photo", contentScale = ContentScale.Crop, modifier = modifier.clip(RoundedCornerShape(8.dp)))
 }
 
+/** Photo file [path] in a pop-up, larger and uncropped. A tap on it, outside it, or back closes it. */
+@Composable
+fun PhotoViewer(path: String, onDismiss: () -> Unit) {
+    val bmp = remember(path) {
+        runCatching {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(path, bounds)
+            // Under ~1600 px a side: plenty for a pop-up, far less memory than a full camera photo.
+            var sample = 1
+            while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= 1600) sample *= 2
+            BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = sample })?.asImageBitmap()
+        }.getOrNull()
+    }
+    androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss) {
+        androidx.compose.material3.Card(shape = RoundedCornerShape(16.dp), modifier = Modifier.testTag("photo_viewer")) {
+            Box {
+                if (bmp != null) {
+                    Image(
+                        bmp, contentDescription = "Food photo, enlarged", contentScale = ContentScale.Fit,
+                        modifier = Modifier.fillMaxWidth().heightIn(max = 520.dp)
+                            .clickable(onClickLabel = "Close") { onDismiss() }.testTag("photo_viewer_image"),
+                    )
+                } else {
+                    Text("Couldn't open the photo.", modifier = Modifier.padding(24.dp))
+                }
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.align(Alignment.TopEnd).padding(6.dp).size(36.dp)
+                        .background(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.45f), androidx.compose.foundation.shape.CircleShape)
+                        .testTag("photo_viewer_close"),
+                ) {
+                    Icon(Icons.Filled.Close, "Close photo", tint = androidx.compose.ui.graphics.Color.White, modifier = Modifier.size(20.dp))
+                }
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AddSheet(onDismiss: () -> Unit, onPick: (AddMode) -> Unit) {
@@ -484,7 +522,11 @@ fun EntryEditDialog(entry: LogEntryEntity, onDismiss: () -> Unit, onSave: (LogEn
         title = { Text("Edit entry") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                entryThumb(entry)?.let { PhotoThumb(it, Modifier.fillMaxWidth().height(140.dp)) }
+                entryThumb(entry)?.let { photo ->
+                    var viewing by remember { mutableStateOf(false) }
+                    PhotoThumb(photo, Modifier.fillMaxWidth().height(140.dp).clickable(onClickLabel = "Show photo larger") { viewing = true }.testTag("edit_photo"))
+                    if (viewing) PhotoViewer(photo) { viewing = false }
+                }
                 OutlinedTextField(name, { name = it }, label = { Text("Name") }, singleLine = true, modifier = Modifier.fillMaxWidth().testTag("edit_name"))
                 PortionAmountField(portion, values.factor, values::scaleTo, testTag = "edit_amount")
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {

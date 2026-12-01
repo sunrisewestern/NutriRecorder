@@ -142,11 +142,17 @@ fun SettingsScreen(vm: SettingsViewModel, onSettingsRestored: () -> Unit = {}) {
                         val pid = t.providerId
                         if (pid != null) {
                             val listed = providerModels[pid] ?: ProviderModels()
-                            val providerModel = providers.firstOrNull { it.id == pid }?.model.orEmpty()
+                            val taskProvider = providers.firstOrNull { it.id == pid }
+                            // Pictures need an image model: blank means the provider's model only if it is one.
+                            val providerModel = if (task == AiTask.PICTURE) {
+                                taskProvider?.let { if (com.nutrirecorder.app.ai.ImageGen.looksLikeImageModel(it.model)) it.model else com.nutrirecorder.app.ai.ImageGen.defaultModel(it) }.orEmpty()
+                            } else {
+                                taskProvider?.model.orEmpty()
+                            }
                             OutlinedTextField(
                                 value = t.model,
                                 onValueChange = { vm.setTask(task, t.copy(model = it)) },
-                                label = { Text("Model ID (blank = provider's model)") },
+                                label = { Text(if (task == AiTask.PICTURE) "Image model ID (blank = $providerModel)" else "Model ID (blank = provider's model)") },
                                 placeholder = { if (providerModel.isNotBlank()) Text(providerModel) },
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth().testTag("task_model_${task.name}"),
@@ -243,6 +249,10 @@ fun SettingsScreen(vm: SettingsViewModel, onSettingsRestored: () -> Unit = {}) {
             item { AppearanceCard(theme, vm::setTheme) }
                 }
                 SettingsPage.ABOUT -> {
+            item {
+                val updateVm: com.nutrirecorder.app.update.UpdateViewModel = androidx.lifecycle.viewmodel.compose.viewModel()
+                com.nutrirecorder.app.update.UpdateSettingsCard(updateVm)
+            }
             item {
                 SectionCard("About") {
                     Text("NutriRecorder ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.bodyMedium)
@@ -383,7 +393,7 @@ enum class SettingsPage(val group: String, val title: String) {
     FOOD_DB("Data", "Food databases"),
     BACKUP("Data", "Backup & restore"),
     APPEARANCE("App", "Appearance"),
-    ABOUT("App", "About & privacy"),
+    ABOUT("App", "Updates, about & privacy"),
 }
 
 @Composable

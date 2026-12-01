@@ -587,6 +587,7 @@ fun FoodEditorScreen(
         onAiDone = vm::resetAiHelp,
         cameraOnOpen = scanLabel,
         aiPhotos = aiPhotos,
+        drawPicture = vm::drawPicture,
     )
     // Saved from "Add": log it right away (dismissing keeps it in My foods without logging).
     val log = logTo
@@ -626,6 +627,8 @@ fun FoodEditorContent(
     cameraOnOpen: Boolean = false,
     /** Photos for "Fill in with AI"; null hides its photo buttons. */
     aiPhotos: PhotoAttachments? = null,
+    /** Draws a picture from a prompt and returns its thumbnail's path; null hides "AI picture". */
+    drawPicture: (suspend (String) -> String)? = null,
 ) {
     var name by rememberSaveable { mutableStateOf(initial.name) }
     var brand by rememberSaveable { mutableStateOf(initial.brand) }
@@ -711,8 +714,12 @@ fun FoodEditorContent(
                 )
             }
             OutlinedTextField(name, { name = it }, label = { Text("Name") }, singleLine = true, modifier = Modifier.fillMaxWidth().testTag("food_name"))
-            OutlinedTextField(brand, { brand = it }, label = { Text("Brand (optional)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-            ThumbnailRow(photoPath, { photoPath = it }, tag = "food")
+            OutlinedTextField(brand, { brand = it }, label = { Text("Brand (optional)") }, singleLine = true, modifier = Modifier.fillMaxWidth().testTag("food_brand"))
+            ThumbnailRow(
+                photoPath, { photoPath = it }, tag = "food",
+                draw = drawPicture?.let { d -> { d(com.nutrirecorder.app.ai.ImageGen.prompt(name, brand)) } },
+                drawEnabled = name.isNotBlank(),
+            )
             initial.sourceId?.takeIf { initial.source == FoodSource.CUSTOM }?.let { Text("Barcode $it", style = MaterialTheme.typography.bodySmall) }
             if (initial.source != FoodSource.CUSTOM) Text("From ${initial.source.label}; your edits are kept.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Text("Values are", style = MaterialTheme.typography.labelLarge)
@@ -809,6 +816,7 @@ fun MealEditorScreen(vm: FoodsViewModel, mealId: Long?, onClose: () -> Unit) {
         onAskAi = vm::askMealAi,
         onAiDone = vm::resetAiHelp,
         aiPhotos = aiPhotos,
+        drawPicture = vm::drawPicture,
     )
     if (confirmDelete && original != null) {
         AlertDialog(
@@ -840,6 +848,8 @@ fun MealEditorContent(
     onAiDone: () -> Unit = {},
     /** Photos for "Fill in with AI"; null hides its photo buttons. */
     aiPhotos: PhotoAttachments? = null,
+    /** Draws a picture from a prompt and returns its thumbnail's path; null hides "AI picture". */
+    drawPicture: (suspend (String) -> String)? = null,
 ) {
     var name by rememberSaveable { mutableStateOf(initial?.meal?.name.orEmpty()) }
     var servings by rememberSaveable { mutableStateOf(fmt(initial?.meal?.servings ?: 1.0)) }
@@ -923,7 +933,13 @@ fun MealEditorContent(
                     }
                 }
                 item { OutlinedTextField(name, { name = it }, label = { Text("Meal name") }, singleLine = true, modifier = Modifier.fillMaxWidth().testTag("meal_name")) }
-                item { ThumbnailRow(photoPath, { photoPath = it }, tag = "meal") }
+                item {
+                    ThumbnailRow(
+                        photoPath, { photoPath = it }, tag = "meal",
+                        draw = drawPicture?.let { d -> { d(com.nutrirecorder.app.ai.ImageGen.prompt(name, ingredients = items.map { it.name })) } },
+                        drawEnabled = name.isNotBlank(),
+                    )
+                }
                 item {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         NumberField("Makes servings", servings, { servings = it }, Modifier.weight(1f), testTag = "meal_makes")
@@ -1312,11 +1328,22 @@ private suspend fun thumbnailOf(context: Context, path: String): String? = try {
  * The picture of a food or meal, shown next to it in lists and in the diary: take, pick or remove it.
  * [onChange] gets the new thumbnail's path (in [Photos.thumbDir]) or null. Tags start with [tag]: `${tag}_thumb`, …
  */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
-fun ThumbnailRow(path: String?, onChange: (String?) -> Unit, tag: String) {
+fun ThumbnailRow(
+    path: String?,
+    onChange: (String?) -> Unit,
+    tag: String,
+    /** Draws a picture with AI and returns its thumbnail's path; null hides the button. */
+    draw: (suspend () -> String)? = null,
+    /** False while there's nothing to draw yet (no name). */
+    drawEnabled: Boolean = true,
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var busy by remember { mutableStateOf(false) }
+    var drawing by remember { mutableStateOf(false) }
+    var viewing by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     val source = rememberPhotoSource { uri, captured ->
         busy = true
@@ -1337,7 +1364,11 @@ fun ThumbnailRow(path: String?, onChange: (String?) -> Unit, tag: String) {
     Row(Modifier.fillMaxWidth().testTag("${tag}_thumb_row"), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Box(
             Modifier.size(64.dp).clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.surfaceVariant)
-                .clickable(enabled = !busy) { source.capture() },
+                // A picture opens large; with none yet, a tap takes one.
+                .clickable(enabled = !busy, onClickLabel = if (path != null) "Show picture larger" else "Take a picture") {
+                    if (path != null) viewing = true else source.capture()
+                }
+                .testTag("${tag}_thumb_box"),
             contentAlignment = Alignment.Center,
         ) {
             when {
@@ -1347,17 +1378,41 @@ fun ThumbnailRow(path: String?, onChange: (String?) -> Unit, tag: String) {
             }
         }
         Column(Modifier.weight(1f)) {
-            Text("Picture", style = MaterialTheme.typography.labelLarge)
-            Row {
+            Text(if (drawing) "Drawing a picture…" else "Picture", style = MaterialTheme.typography.labelLarge)
+            androidx.compose.foundation.layout.FlowRow {
                 TextButton(onClick = source::capture, enabled = !busy, modifier = Modifier.testTag("${tag}_thumb_take")) { Text(if (path == null) "Camera" else "Retake") }
                 TextButton(onClick = { source.pick(1) }, enabled = !busy, modifier = Modifier.testTag("${tag}_thumb_pick")) { Text("Gallery") }
+                if (draw != null) TextButton(
+                    onClick = {
+                        busy = true
+                        drawing = true
+                        error = null
+                        scope.launch {
+                            try {
+                                onChange(draw())
+                            } catch (e: kotlinx.coroutines.CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                error = e.message ?: "Couldn't draw a picture"
+                            } finally {
+                                busy = false
+                                drawing = false
+                            }
+                        }
+                    },
+                    enabled = !busy && drawEnabled,
+                    modifier = Modifier.testTag("${tag}_thumb_ai"),
+                ) { Text("AI picture") }
                 if (path != null) TextButton(onClick = { onChange(null) }, enabled = !busy, modifier = Modifier.testTag("${tag}_thumb_remove")) {
                     Text("Remove", color = MaterialTheme.colorScheme.error)
                 }
             }
-            (error ?: source.error)?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+            (error ?: source.error)?.let {
+                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("${tag}_thumb_error"))
+            }
         }
     }
+    if (viewing && path != null) PhotoViewer(path) { viewing = false }
 }
 
 /** A small square crop of a photo in the cache. */
