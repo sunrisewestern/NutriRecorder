@@ -208,6 +208,29 @@ class LibraryAndDescriptionTest {
         assertOrder(apple, cherry, banana) // the others by when they were saved, newest first
     }
 
+    @Test fun typedBarcodeFindsASavedFood() {
+        val id = saveFood(oatBar.copy(sourceId = "3017620422003"))
+        launch()
+        rule.onNodeWithTag("tab_FOODS").performClick()
+        rule.onNodeWithText("Search").performClick()
+        rule.onNodeWithTag("scan_barcode").performClick()
+        rule.onNodeWithTag("scan_camera").assertExists()
+        rule.onNodeWithTag("scan_gallery").assertExists()
+        rule.onNodeWithTag("scan_type").performClick()
+
+        rule.onNodeWithTag("barcode_number").performTextInput("12345")
+        rule.onNodeWithTag("barcode_lookup").assertIsNotEnabled() // too short
+        rule.onNodeWithTag("barcode_number").performTextReplacement("3017 6204 22003")
+        rule.onNodeWithTag("barcode_lookup").assertIsEnabled().performClick()
+
+        // Found in My foods (no network needed): the portion dialog for it opens.
+        rule.waitUntilAtLeastOneExists(hasTestTag("portion_confirm"), 5_000)
+        rule.onNodeWithText("Oat bar").assertExists()
+        rule.onNodeWithTag("portion_confirm").performClick()
+        rule.waitUntil(5_000) { todaysEntries().isNotEmpty() }
+        assertEquals(id, todaysEntries().single().refId)
+    }
+
     @Test fun photoAiEstimatesFromADescriptionWithoutAPhoto() {
         val bodies = Collections.synchronizedList(mutableListOf<String>())
         val answer = JSONObject()

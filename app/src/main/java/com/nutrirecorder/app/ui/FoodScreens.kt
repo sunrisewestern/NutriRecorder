@@ -114,7 +114,7 @@ import java.time.LocalDate
 // ---------------------------------------------------------------------------------------------
 
 @Composable
-fun SearchField(query: String, onQuery: (String) -> Unit, onScan: (() -> Unit)?, modifier: Modifier = Modifier) {
+fun SearchField(query: String, onQuery: (String) -> Unit, barcode: BarcodeInput?, modifier: Modifier = Modifier) {
     // The keyboard's search key only closes the keyboard: local results are already showing, and
     // online databases are searched only from the "Search online" button (they rate-limit).
     val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
@@ -127,7 +127,7 @@ fun SearchField(query: String, onQuery: (String) -> Unit, onScan: (() -> Unit)?,
         trailingIcon = {
             Row {
                 if (query.isNotEmpty()) IconButton(onClick = { onQuery("") }) { Icon(Icons.Filled.Clear, "Clear") }
-                if (onScan != null) TextButton(onClick = onScan, modifier = Modifier.testTag("scan_barcode")) { Text("Scan") }
+                if (barcode != null) BarcodeScanButton(barcode)
             }
         },
         singleLine = true,
@@ -324,32 +324,22 @@ fun AddFoodScreen(
     val sortedMeals = remember(meals, sort) { meals.sortedMeals(sort) }
     var pickedMeal by remember { mutableStateOf<MealWithItems?>(null) }
     var notFound by remember { mutableStateOf<String?>(null) }
-    var scanning by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) { vm.messages.collect { snackbar.showSnackbar(it) } }
 
-    fun scan() {
-        if (scanning) return
-        scanning = true
-        scope.launch {
-            try {
-                val code = scanBarcode(context) ?: return@launch
-                when (val r = vm.lookupBarcode(code)) {
-                    is BarcodeResult.Found -> picked = r.food
-                    is BarcodeResult.NotFound -> notFound = r.code
-                    is BarcodeResult.Failed -> snackbar.showSnackbar(r.message)
-                }
-            } catch (e: Exception) {
-                if (e is kotlinx.coroutines.CancellationException) throw e
-                snackbar.showSnackbar(e.message ?: "Scan failed")
-            } finally {
-                scanning = false
+    val barcode = rememberBarcodeInput(
+        onCode = { code ->
+            when (val r = vm.lookupBarcode(code)) {
+                is BarcodeResult.Found -> picked = r.food
+                is BarcodeResult.NotFound -> notFound = r.code
+                is BarcodeResult.Failed -> scope.launch { snackbar.showSnackbar(r.message) }
             }
-        }
-    }
+        },
+        onError = { snackbar.showSnackbar(it) },
+    )
     // Scan once when opened in barcode mode, not again after rotation.
     var autoScanned by rememberSaveable { mutableStateOf(false) }
-    LaunchedEffect(startMode) { if (startMode == AddMode.BARCODE && !autoScanned) { autoScanned = true; scan() } }
+    LaunchedEffect(startMode) { if (startMode == AddMode.BARCODE && !autoScanned) { autoScanned = true; barcode.camera() } }
 
     Scaffold(
         topBar = {
@@ -365,7 +355,7 @@ fun AddFoodScreen(
             Spacer(Modifier.height(8.dp))
             when (tab) {
                 0 -> {
-                    SearchField(search.query, vm::setQuery, onScan = ::scan)
+                    SearchField(search.query, vm::setQuery, barcode)
                     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
                         searchResults(search, onPick = { picked = it }, onSubmit = vm::submitSearch)
                     }
@@ -449,11 +439,19 @@ fun FoodsTab(
     var deleteMeal by remember { mutableStateOf<MealWithItems?>(null) }
     var filter by rememberSaveable { mutableStateOf("") }
     var mealFilter by rememberSaveable { mutableStateOf("") }
-    var scanning by remember { mutableStateOf(false) }
     val snackbar = remember { SnackbarHostState() }
-    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     LaunchedEffect(Unit) { vm.messages.collect { snackbar.showSnackbar(it) } }
+    val barcode = rememberBarcodeInput(
+        onCode = { code ->
+            when (val r = vm.lookupBarcode(code)) {
+                is BarcodeResult.Found -> picked = r.food
+                is BarcodeResult.NotFound -> onCreateFoodForBarcode(r.code)
+                is BarcodeResult.Failed -> scope.launch { snackbar.showSnackbar(r.message) }
+            }
+        },
+        onError = { snackbar.showSnackbar(it) },
+    )
 
     Scaffold(
         snackbarHost = { SnackbarHost(snackbar) },
@@ -517,25 +515,7 @@ fun FoodsTab(
                     } }
                 }
                 else -> {
-                    SearchField(search.query, vm::setQuery, onScan = {
-                        if (scanning) return@SearchField
-                        scanning = true
-                        scope.launch {
-                            try {
-                                val code = scanBarcode(context) ?: return@launch
-                                when (val r = vm.lookupBarcode(code)) {
-                                    is BarcodeResult.Found -> picked = r.food
-                                    is BarcodeResult.NotFound -> onCreateFoodForBarcode(r.code)
-                                    is BarcodeResult.Failed -> snackbar.showSnackbar(r.message)
-                                }
-                            } catch (e: Exception) {
-                                if (e is kotlinx.coroutines.CancellationException) throw e
-                                snackbar.showSnackbar(e.message ?: "Scan failed")
-                            } finally {
-                                scanning = false
-                            }
-                        }
-                    })
+                    SearchField(search.query, vm::setQuery, barcode)
                     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
                         searchResults(search, onPick = { picked = it }, onSubmit = vm::submitSearch)
                     }
@@ -855,6 +835,7 @@ fun MealEditorScreen(vm: FoodsViewModel, mealId: Long?, onClose: () -> Unit) {
     var confirmDelete by remember { mutableStateOf(false) }
     val search by vm.search.collectAsStateWithLifecycle()
     val foods by vm.foods.collectAsStateWithLifecycle()
+    val sort by vm.sort.collectAsStateWithLifecycle()
     val aiHelp by vm.aiHelp.collectAsStateWithLifecycle()
     val aiPhotos = vm.aiPhotos.attachments()
     val activity = LocalContext.current.findActivity()
@@ -874,6 +855,8 @@ fun MealEditorScreen(vm: FoodsViewModel, mealId: Long?, onClose: () -> Unit) {
         onAiDone = vm::resetAiHelp,
         aiPhotos = aiPhotos,
         drawPicture = vm::drawPicture,
+        sort = sort,
+        onSort = vm::setSort,
     )
     if (confirmDelete && original != null) {
         AlertDialog(
@@ -907,6 +890,9 @@ fun MealEditorContent(
     aiPhotos: PhotoAttachments? = null,
     /** Draws a picture from a prompt and returns its thumbnail's path; null hides "AI picture". */
     drawPicture: (suspend (String) -> String)? = null,
+    /** Order of My foods in the ingredient picker; null [onSort] hides its sort button. */
+    sort: LibrarySort = LibrarySort(),
+    onSort: ((LibrarySort) -> Unit)? = null,
 ) {
     var name by rememberSaveable { mutableStateOf(initial?.meal?.name.orEmpty()) }
     var servings by rememberSaveable { mutableStateOf(fmt(initial?.meal?.servings ?: 1.0)) }
@@ -956,6 +942,8 @@ fun MealEditorContent(
         IngredientPicker(
             search = search,
             libraryFoods = libraryFoods,
+            sort = sort,
+            onSort = onSort,
             onQuery = onQuery,
             onSubmit = onSubmit,
             onPick = { portionFor = it },
@@ -1081,6 +1069,8 @@ fun MealEditorContent(
 private fun IngredientPicker(
     search: SearchState,
     libraryFoods: List<FoodEntity>,
+    sort: LibrarySort,
+    onSort: ((LibrarySort) -> Unit)?,
     onQuery: (String) -> Unit,
     onSubmit: () -> Unit,
     onPick: (FoodEntity) -> Unit,
@@ -1097,15 +1087,22 @@ private fun IngredientPicker(
         },
     ) { pad ->
         Column(Modifier.padding(pad).consumeWindowInsets(pad).imePadding().padding(horizontal = 16.dp)) {
-            SearchField(search.query, onQuery, onScan = null)
-            LazyColumn(Modifier.fillMaxSize()) {
+            SearchField(search.query, onQuery, barcode = null)
+            val sorted = remember(libraryFoods, sort) { libraryFoods.sortedFoods(sort) }
+            // A new order starts at the top of the list.
+            key(sort) { LazyColumn(Modifier.fillMaxSize().testTag("ingredient_list")) {
                 if (search.query.isBlank()) {
-                    item { ResultHeader("My foods") }
-                    items(libraryFoods, key = { "lib_${it.id}" }) { f -> FoodRow(f, onClick = { onPick(f) }) }
+                    item {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            ResultHeader("My foods", Modifier.weight(1f))
+                            if (onSort != null && libraryFoods.isNotEmpty()) LibrarySortButton(sort, onSort)
+                        }
+                    }
+                    items(sorted, key = { "lib_${it.id}" }) { f -> FoodRow(f, onClick = { onPick(f) }) }
                 } else {
                     searchResults(search, onPick, onSubmit)
                 }
-            }
+            } }
         }
     }
 }

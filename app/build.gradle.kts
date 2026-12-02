@@ -16,8 +16,8 @@ android {
         applicationId = "com.nutrirecorder.app"
         minSdk = 29 // Samsung Health Data SDK requires Android 10+
         targetSdk = 36
-        versionCode = 7
-        versionName = "0.7.0"
+        versionCode = 8
+        versionName = "0.7.1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -117,6 +117,8 @@ dependencies {
     implementation("androidx.work:work-runtime-ktx:2.9.1")
     // Barcode scanning through Google Play services (no camera permission, UI provided by Play services)
     implementation("com.google.android.gms:play-services-code-scanner:16.1.0")
+    // Barcodes in gallery photos (ML Kit through Play services: the model is a downloaded module, not in the APK).
+    implementation("com.google.android.gms:play-services-mlkit-barcode-scanning:18.3.1")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
