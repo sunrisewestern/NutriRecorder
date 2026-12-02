@@ -16,8 +16,8 @@ android {
         applicationId = "com.nutrirecorder.app"
         minSdk = 29 // Samsung Health Data SDK requires Android 10+
         targetSdk = 36
-        versionCode = 8
-        versionName = "0.7.1"
+        versionCode = 9
+        versionName = "0.8.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -111,6 +111,10 @@ dependencies {
     implementation("androidx.room:room-runtime:2.7.2")
     implementation("androidx.room:room-ktx:2.7.2")
     ksp("androidx.room:room-compiler:2.7.2")
+
+    // Home-screen widgets (4×1, 4×2, 2×2).
+    implementation("androidx.glance:glance-appwidget:1.1.1")
+    androidTestImplementation("androidx.glance:glance-appwidget-testing:1.1.1")
 
     implementation("androidx.health.connect:connect-client:1.1.0")
     // Scheduled automatic backups (local folder / WebDAV), same as Run Analyzer.

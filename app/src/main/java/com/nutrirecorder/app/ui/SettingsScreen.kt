@@ -68,6 +68,7 @@ fun SettingsScreen(vm: SettingsViewModel, onSettingsRestored: () -> Unit = {}) {
     val providers by vm.providers.collectAsStateWithLifecycle()
     val tasks by vm.tasks.collectAsStateWithLifecycle()
     val theme by vm.theme.collectAsStateWithLifecycle()
+    val widgetStyle by vm.widgetStyle.collectAsStateWithLifecycle()
     val hc by vm.hc.collectAsStateWithLifecycle()
     val unsynced by vm.unsynced.collectAsStateWithLifecycle()
     val usdaKey by vm.usdaKey.collectAsStateWithLifecycle()
@@ -95,6 +96,7 @@ fun SettingsScreen(vm: SettingsViewModel, onSettingsRestored: () -> Unit = {}) {
                 },
                 SettingsPage.FOOD_DB to if (usdaKey.isBlank()) "USDA demo key" else "Own USDA key",
                 SettingsPage.APPEARANCE to "${theme.mode.label} · ${theme.preset.title}",
+                SettingsPage.WIDGETS to widgetStyle.let { "${it.background.label} · ${it.opacity} % opaque · ${it.palette?.title ?: "app colours"}" },
                 SettingsPage.ABOUT to "NutriRecorder ${BuildConfig.VERSION_NAME}",
             ),
             onOpen = { page = it },
@@ -248,6 +250,9 @@ fun SettingsScreen(vm: SettingsViewModel, onSettingsRestored: () -> Unit = {}) {
                 SettingsPage.APPEARANCE -> {
             item { AppearanceCard(theme, vm::setTheme) }
                 }
+                SettingsPage.WIDGETS -> {
+            item { WidgetStyleCard(theme, widgetStyle, vm::setWidgetStyle, onTheme = vm::setTheme) }
+                }
                 SettingsPage.ABOUT -> {
             item {
                 val updateVm: com.nutrirecorder.app.update.UpdateViewModel = androidx.lifecycle.viewmodel.compose.viewModel()
@@ -293,6 +298,27 @@ private fun AppearanceCard(theme: com.nutrirecorder.app.ui.theme.ThemeConfig, on
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("Pure black (AMOLED)", modifier = Modifier.weight(1f))
             Switch(checked = theme.amoledBlack, onCheckedChange = { onChange(theme.copy(amoledBlack = it)) })
+        }
+        Text("Calorie ring", style = MaterialTheme.typography.titleSmall)
+        Text(
+            "Macro split colours the ring by where the calories came from: protein, carbs and fat. Also used by the widgets.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        RingStyleChips(theme, onChange)
+    }
+}
+
+@Composable
+fun RingStyleChips(theme: com.nutrirecorder.app.ui.theme.ThemeConfig, onChange: (com.nutrirecorder.app.ui.theme.ThemeConfig) -> Unit) {
+    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        com.nutrirecorder.app.ui.theme.RingStyle.entries.forEach { r ->
+            FilterChip(
+                selected = theme.ringStyle == r,
+                onClick = { onChange(theme.copy(ringStyle = r)) },
+                label = { Text(r.label) },
+                modifier = Modifier.testTag("ring_style_${r.name}"),
+            )
         }
     }
 }
@@ -393,6 +419,7 @@ enum class SettingsPage(val group: String, val title: String) {
     FOOD_DB("Data", "Food databases"),
     BACKUP("Data", "Backup & restore"),
     APPEARANCE("App", "Appearance"),
+    WIDGETS("App", "Home-screen widgets"),
     ABOUT("App", "Updates, about & privacy"),
 }
 

@@ -2,4 +2,10 @@
     <string name="app_name">NutriRecorder</string>
     <string name="export_permission_label">Read NutriRecorder nutrition log</string>
     <string name="export_permission_description">Allows the app to read the food you logged in NutriRecorder, with daily calories, macros and targets.</string>
+    <string name="widget_bar_label">Today bar</string>
+    <string name="widget_bar_description">Calories left and protein, carbs and fat, with a button to add food</string>
+    <string name="widget_dashboard_label">Today dashboard</string>
+    <string name="widget_dashboard_description">Calorie ring, macro bars and shortcuts to Photo (AI), barcode, search and quick add</string>
+    <string name="widget_ring_label">Calorie ring</string>
+    <string name="widget_ring_description">Calories left in a ring, with protein, carbs and fat</string>
 </resources>

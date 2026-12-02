@@ -78,6 +78,8 @@ class SettingsViewModel(app: Application) : AndroidViewModel(app) {
 
     private val _theme = MutableStateFlow(ThemeConfig.load(app))
     val theme: StateFlow<ThemeConfig> = _theme.asStateFlow()
+    private val _widgetStyle = MutableStateFlow(com.nutrirecorder.app.widget.WidgetStyle.load(app))
+    val widgetStyle: StateFlow<com.nutrirecorder.app.widget.WidgetStyle> = _widgetStyle.asStateFlow()
 
     private val _hc = MutableStateFlow(HcUi())
     val hc: StateFlow<HcUi> = _hc.asStateFlow()
@@ -101,6 +103,8 @@ class SettingsViewModel(app: Application) : AndroidViewModel(app) {
     fun reloadFromStorage() {
         _tasks.value = TaskModels.load(getApplication())
         _theme.value = ThemeConfig.load(getApplication())
+        _widgetStyle.value = com.nutrirecorder.app.widget.WidgetStyle.load(getApplication())
+        com.nutrirecorder.app.widget.WidgetRefresher.refreshAsync(nutri)
         _usdaKey.value = prefs.usdaApiKey
         _providerModels.value = emptyMap()
         refreshHc()
@@ -111,8 +115,28 @@ class SettingsViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch { nutri.syncState.collect { refreshHc() } }
     }
 
+    /** The widget's own Settings screen may have changed the theme (ring style) or widget style. */
+    fun reloadLook() {
+        _theme.value = ThemeConfig.load(getApplication())
+        _widgetStyle.value = com.nutrirecorder.app.widget.WidgetStyle.load(getApplication())
+    }
+
+    // ---- Home-screen widgets ----
+    /** [save] false while a slider is dragged: the preview follows, the widgets update on release. */
+    fun setWidgetStyle(s: com.nutrirecorder.app.widget.WidgetStyle, save: Boolean = true) {
+        _widgetStyle.value = s
+        if (save) {
+            com.nutrirecorder.app.widget.WidgetStyle.save(getApplication(), s)
+            com.nutrirecorder.app.widget.WidgetRefresher.refreshAsync(nutri)
+        }
+    }
+
     // ---- Theme ----
-    fun setTheme(t: ThemeConfig) { _theme.value = t; ThemeConfig.save(getApplication(), t) }
+    fun setTheme(t: ThemeConfig) {
+        _theme.value = t
+        ThemeConfig.save(getApplication(), t)
+        com.nutrirecorder.app.widget.WidgetRefresher.refreshAsync(nutri)
+    }
 
     // ---- Tasks ----
     fun setTask(task: AiTask, t: TaskModel) {

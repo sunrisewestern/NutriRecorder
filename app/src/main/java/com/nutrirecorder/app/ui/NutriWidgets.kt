@@ -94,7 +94,7 @@ fun SectionCard(
 
 /** Ring showing eaten vs target kcal, with remaining in the middle. */
 @Composable
-fun CalorieRing(eaten: Double, target: Double?, modifier: Modifier = Modifier, size: Dp = 132.dp) {
+fun CalorieRing(eaten: Double, target: Double?, modifier: Modifier = Modifier, size: Dp = 132.dp, macros: com.nutrirecorder.app.data.Nutrients? = null) {
     val primary = MaterialTheme.colorScheme.primary
     val secondary = MaterialTheme.colorScheme.secondary
     val tertiary = MaterialTheme.colorScheme.tertiary
@@ -102,16 +102,22 @@ fun CalorieRing(eaten: Double, target: Double?, modifier: Modifier = Modifier, s
     val over = target != null && eaten > target * 1.05
     val fraction = if (target == null || target <= 0) 0f else (eaten / target).toFloat().coerceIn(0f, 1f)
     val remaining = target?.let { it - eaten }
+    // "Macro split": the filled part is divided by where the calories came from.
+    val shares = if (com.nutrirecorder.app.ui.theme.LocalThemeConfig.current.ringStyle == com.nutrirecorder.app.ui.theme.RingStyle.MACROS) macros?.macroShares else null
+    // Without a target the split still shows, as a full ring.
+    val fill = if (shares != null && (target == null || target <= 0) && eaten > 0) 1f else fraction
     Box(
         modifier.size(size).semantics { contentDescription = "Calories ${fmtKcal(eaten)} of ${target?.let(::fmtKcal) ?: "no target"}" },
         contentAlignment = Alignment.Center,
     ) {
-        Canvas(Modifier.fillMaxSize()) {
+        Canvas(Modifier.fillMaxSize().then(if (shares != null) Modifier.testTag("ring_macro_split") else Modifier)) {
             val stroke = 12.dp.toPx()
             val inset = stroke / 2
             val arcSize = Size(this.size.width - stroke, this.size.height - stroke)
             drawArc(track, -90f, 360f, false, Offset(inset, inset), arcSize, style = Stroke(stroke, cap = StrokeCap.Round))
-            if (fraction > 0f) {
+            if (shares != null && fill > 0f) {
+                drawMacroSplit(shares, fill, Offset(inset, inset), arcSize, stroke)
+            } else if (fraction > 0f) {
                 val brush = if (over) Brush.sweepGradient(listOf(tertiary, Color(0xFFFF5252), tertiary))
                 else Brush.sweepGradient(listOf(primary, secondary, tertiary, primary))
                 drawArc(brush, -90f, 360f * fraction, false, Offset(inset, inset), arcSize, style = Stroke(stroke, cap = StrokeCap.Round))
@@ -389,5 +395,22 @@ fun PortionAmountField(amount: PortionAmount, factor: Double, onFactor: (Double)
                 )
             }
         }
+    }
+}
+
+/** Protein, carbs and fat as consecutive arcs from 12 o'clock, together [fill] of the circle. */
+private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawMacroSplit(
+    shares: Triple<Double, Double, Double>,
+    fill: Float,
+    topLeft: Offset,
+    arcSize: Size,
+    stroke: Float,
+) {
+    var start = -90f
+    val total = 360f * fill
+    listOf(shares.first to ProteinColor, shares.second to CarbsColor, shares.third to FatColor).forEach { (share, color) ->
+        val sweep = total * share.toFloat()
+        if (sweep > 0f) drawArc(color, start, sweep, false, topLeft, arcSize, style = Stroke(stroke, cap = StrokeCap.Butt))
+        start += sweep
     }
 }

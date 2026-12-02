@@ -104,6 +104,8 @@ fun AppRoot(
     profileVm: ProfileViewModel = viewModel(),
     settingsVm: SettingsViewModel = viewModel(),
     updateVm: com.nutrirecorder.app.update.UpdateViewModel = viewModel(),
+    widgetAction: com.nutrirecorder.app.widget.WidgetAction? = null,
+    onWidgetActionHandled: () -> Unit = {},
 ) {
     LaunchedEffect(Unit) { updateVm.checkOnLaunch() }
     com.nutrirecorder.app.update.UpdateDialog(updateVm)
@@ -123,6 +125,28 @@ fun AppRoot(
                 duration = SnackbarDuration.Short,
             )
             if (result == SnackbarResult.ActionPerformed) m.undo?.invoke()
+        }
+    }
+
+    var addSheet by rememberSaveable { mutableStateOf(false) }
+    var quickSlot by rememberSaveable { mutableStateOf<MealSlot?>(null) }
+
+    // A tap on a home-screen widget: always about today, logged to the meal for the time of day.
+    LaunchedEffect(widgetAction) {
+        val action = widgetAction ?: return@LaunchedEffect
+        onWidgetActionHandled()
+        val today = LocalDate.now()
+        val slot = MealSlot.forTime(LocalTime.now())
+        diaryVm.clearSelection()
+        diaryVm.setDay(today)
+        tab = Tab.TODAY.ordinal
+        addSheet = action == com.nutrirecorder.app.widget.WidgetAction.ADD
+        quickSlot = if (action == com.nutrirecorder.app.widget.WidgetAction.QUICK) slot else null
+        overlay = when (action) {
+            com.nutrirecorder.app.widget.WidgetAction.PHOTO -> { photoVm.refreshProvider(); Overlay.Photo(today, slot) }
+            com.nutrirecorder.app.widget.WidgetAction.BARCODE -> Overlay.AddFood(today, slot, AddMode.BARCODE)
+            com.nutrirecorder.app.widget.WidgetAction.SEARCH -> Overlay.AddFood(today, slot, AddMode.SEARCH)
+            else -> null
         }
     }
 
@@ -166,8 +190,6 @@ fun AppRoot(
         }
     }
 
-    var addSheet by remember { mutableStateOf(false) }
-    var quickSlot by remember { mutableStateOf<MealSlot?>(null) }
     Scaffold(
         snackbarHost = { SnackbarHost(snackbar) },
         floatingActionButton = {

@@ -39,6 +39,19 @@ data class Nutrients(
     /** Energy implied by the macros (4/4/9 kcal per gram). */
     val macroKcal: Double get() = protein * 4 + carbs * 4 + fat * 9
 
+    /**
+     * How the macro energy splits between protein, carbs and fat (each 0..1, together 1), for the
+     * calorie ring's macro colours. Null when the food has no macros (calories only).
+     */
+    val macroShares: Triple<Double, Double, Double>? get() {
+        val p = protein.coerceAtLeast(0.0) * 4
+        val c = carbs.coerceAtLeast(0.0) * 4
+        val f = fat.coerceAtLeast(0.0) * 9
+        val total = p + c + f
+        if (!total.isFinite() || total <= 0) return null
+        return Triple(p / total, c / total, f / total)
+    }
+
     val isEmpty: Boolean get() = kcal <= 0 && protein <= 0 && carbs <= 0 && fat <= 0
 
     companion object {

@@ -14,6 +14,7 @@ import com.nutrirecorder.app.health.SyncOutcome
 import com.nutrirecorder.app.profile.AppPrefs
 import com.nutrirecorder.app.profile.ProfileStore
 import com.nutrirecorder.app.training.TrainingRepository
+import com.nutrirecorder.app.widget.WidgetRefresher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -62,7 +63,11 @@ class NutriApp : Application() {
         val realRepo = repository
         appScope.launch { runCatching { realRepo.purgeOrphanPhotos(com.nutrirecorder.app.ui.Photos.dir(this@NutriApp)) } }
         appScope.launch { runCatching { realRepo.purgeOrphanThumbs(com.nutrirecorder.app.ui.Photos.thumbDir(this@NutriApp)) } }
+        widgetWatch = WidgetRefresher.watch(this, realRepo)
     }
+
+    /** Refreshes the home-screen widgets when the diary or targets change. */
+    @Volatile private var widgetWatch: kotlinx.coroutines.Job? = null
 
     private val _syncState = MutableStateFlow<SyncOutcome?>(null)
     val syncState: StateFlow<SyncOutcome?> = _syncState
@@ -83,5 +88,8 @@ class NutriApp : Application() {
         db = testDb
         repo = null
         sync = null
+        // Tests don't follow the throwaway database (it is closed after each test).
+        widgetWatch?.cancel()
+        widgetWatch = null
     }
 }

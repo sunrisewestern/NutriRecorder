@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Widget picker preview (sample numbers). The live widget is drawn by Glance in HomeWidgets.kt. -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/widget_preview_bg"
+    android:gravity="center_vertical"
+    android:orientation="horizontal"
+    android:paddingStart="14dp"
+    android:paddingEnd="10dp"
+    tools:ignore="HardcodedText">
+
+    <ImageView
+        android:layout_width="46dp"
+        android:layout_height="46dp"
+        android:importantForAccessibility="no"
+        android:src="@drawable/widget_preview_ring" />
+
+    <LinearLayout
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="12dp"
+        android:layout_weight="1"
+        android:orientation="vertical">
+
+        <LinearLayout
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:gravity="bottom"
+            android:orientation="horizontal">
+            <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
+                android:fontFamily="sans-serif-medium" android:text="860" android:textColor="#FFE8EDF5" android:textSize="18sp" />
+            <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
+                android:layout_marginStart="4dp" android:text="kcal left" android:textColor="#FF94A3B8" android:textSize="12sp" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="2dp"
+            android:orientation="horizontal">
+            <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
+                android:fontFamily="sans-serif-medium" android:text="P" android:textColor="#FFFF5C8A" android:textSize="11sp" />
+            <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
+                android:text=" 82/140" android:textColor="#FFE8EDF5" android:textSize="11sp" />
+            <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
+                android:layout_marginStart="9dp" android:fontFamily="sans-serif-medium" android:text="C" android:textColor="#FFFFB648" android:textSize="11sp" />
+            <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
+                android:text=" 130/220" android:textColor="#FFE8EDF5" android:textSize="11sp" />
+            <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
+                android:layout_marginStart="9dp" android:fontFamily="sans-serif-medium" android:text="F" android:textColor="#FF8B7CFF" android:textSize="11sp" />
+            <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
+                android:text=" 41/70" android:textColor="#FFE8EDF5" android:textSize="11sp" />
+        </LinearLayout>
+    </LinearLayout>
+
+    <FrameLayout
+        android:layout_width="40dp"
+        android:layout_height="40dp"
+        android:background="@drawable/widget_preview_button">
+        <ImageView android:layout_width="22dp" android:layout_height="22dp" android:layout_gravity="center"
+            android:importantForAccessibility="no" android:src="@drawable/ic_widget_add" android:tint="#FF22D3EE" />
+    </FrameLayout>
+</LinearLayout>

@@ -12,6 +12,14 @@ An Android app (Kotlin, Jetpack Compose) for recording what you eat every day: c
 - "Copy from another day…" in a meal's menu: browse any day and tick what to copy in (starts on the day before, same meal ticked). "Copy to today" copies a whole meal from a past day.
 - Deleting, moving and copying show an Undo button for a few seconds; an undone delete goes back to Health Connect too.
 - Trends: 7 / 30 / 90-day calories and protein, averages per logged day, days within ±10 % of target, and a month calendar coloured on target / under / over (each day against its own target, a dot when protein was met); tap a day to open it.
+- The calorie ring can use the theme colours or be split by macro: protein, carbs and fat each take their share of the eaten calories (Settings → Appearance → Calorie ring).
+
+**Home-screen widgets**
+- 4×1: ring, calories left, protein / carbs / fat and a + button that opens Add food.
+- 4×2: date, ring, four macro bars and shortcuts for Photo (AI), Scan, Search and Quick add.
+- 2×2: large ring with mini protein / carbs / fat bars.
+- Tapping elsewhere opens Today. They update when the diary or targets change and at midnight, and the picker shows a preview.
+- Style (Settings → Home-screen widgets, or long-press a widget → Settings): background (same as app, follow phone, dark, light, black), opacity, ring and button colours, ring style and corners. The launcher may keep its own outer corner rounding.
 
 **Your own foods and meals**
 - Custom foods per 100 g or per serving (with or without a serving weight), with optional barcode so a later scan finds them.

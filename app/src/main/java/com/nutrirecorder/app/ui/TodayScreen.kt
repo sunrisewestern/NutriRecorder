@@ -319,7 +319,7 @@ private fun SummaryCard(state: TodayState, onAdjust: (() -> Unit)?) {
         trailing = onAdjust?.let { { TextButton(onClick = it, modifier = Modifier.testTag("adjust_day_target")) { Text("Adjust") } } },
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-            CalorieRing(total.kcal, t?.kcal)
+            CalorieRing(total.kcal, t?.kcal, macros = total)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 MacroBar("Protein", total.protein, t?.protein, ProteinColor)
                 MacroBar("Carbs", total.carbs, t?.carbs, CarbsColor)

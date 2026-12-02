@@ -107,6 +107,12 @@ enum class ThemePreset(
     }
 }
 
+/** How the calorie ring is coloured (Today and the widgets). */
+enum class RingStyle(val label: String) {
+    GRADIENT("Theme colours"),
+    MACROS("Macro split"),
+}
+
 data class ThemeConfig(
     val mode: ThemeMode = ThemeMode.DARK,
     val preset: ThemePreset = ThemePreset.NEON_SPECTRUM,
@@ -114,6 +120,7 @@ data class ThemeConfig(
     val customPrimaryArgb: Int = RunnerTeal.toArgb(),
     val customSecondaryArgb: Int = PulseCoral.toArgb(),
     val customTertiaryArgb: Int = AiPurple.toArgb(),
+    val ringStyle: RingStyle = RingStyle.GRADIENT,
 ) {
     val activePrimary: Color
         get() = if (preset == ThemePreset.CUSTOM) Color(customPrimaryArgb) else preset.primary
@@ -132,6 +139,7 @@ data class ThemeConfig(
         private const val KEY_PRIMARY = "theme_custom_primary"
         private const val KEY_SECONDARY = "theme_custom_secondary"
         private const val KEY_TERTIARY = "theme_custom_tertiary"
+        private const val KEY_RING = "ring_style"
 
         fun load(context: Context): ThemeConfig {
             val p = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -152,6 +160,7 @@ data class ThemeConfig(
                 customPrimaryArgb = primary,
                 customSecondaryArgb = secondary,
                 customTertiaryArgb = tertiary,
+                ringStyle = p.getString(KEY_RING, null)?.let { runCatching { RingStyle.valueOf(it) }.getOrNull() } ?: RingStyle.GRADIENT,
             )
         }
 
@@ -163,6 +172,7 @@ data class ThemeConfig(
                 .putInt(KEY_PRIMARY, config.customPrimaryArgb)
                 .putInt(KEY_SECONDARY, config.customSecondaryArgb)
                 .putInt(KEY_TERTIARY, config.customTertiaryArgb)
+                .putString(KEY_RING, config.ringStyle.name)
                 .apply()
         }
 
@@ -266,6 +276,9 @@ private fun buildLightColorScheme(config: ThemeConfig): ColorScheme {
     )
 }
 
+/** The theme settings, for parts that draw with more than the colour scheme (the calorie ring). */
+val LocalThemeConfig = androidx.compose.runtime.staticCompositionLocalOf { ThemeConfig() }
+
 @Composable
 fun NutriRecorderTheme(
     themeConfig: ThemeConfig = ThemeConfig(),
@@ -279,8 +292,7 @@ fun NutriRecorderTheme(
     }
     val colorScheme = if (useDark) buildDarkColorScheme(themeConfig) else buildLightColorScheme(themeConfig)
 
-    MaterialTheme(
-        colorScheme = colorScheme,
-        content = content,
-    )
+    MaterialTheme(colorScheme = colorScheme) {
+        androidx.compose.runtime.CompositionLocalProvider(LocalThemeConfig provides themeConfig, content = content)
+    }
 }
