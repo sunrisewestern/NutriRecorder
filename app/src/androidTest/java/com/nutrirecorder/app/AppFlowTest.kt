@@ -84,10 +84,12 @@ class AppFlowTest {
         rule.onNodeWithTag("meal_editor_list").performScrollToNode(hasTestTag("meal_save"))
         rule.onNodeWithTag("meal_save").performClick()
 
-        // Back in the list: log it for today. (Waiting for "Breakfast bowl" alone could match the editor's name field.)
-        rule.waitUntilAtLeastOneExists(hasText("Log"), 5_000)
-        rule.onNodeWithText("Log").performClick()
-        rule.onNodeWithTag("meal_log_confirm").performClick()
+        // Back in the list: tap the meal and add it to lunch. (Waiting for "Breakfast bowl" alone could match the editor's name field.)
+        val row = hasText("Breakfast bowl") and hasAnyAncestor(hasTestTag("meal_list"))
+        rule.waitUntilAtLeastOneExists(row, 5_000)
+        rule.onNode(row).performClick()
+        rule.onNodeWithTag("meal_detail").assertExists()
+        rule.onNodeWithTag("detail_add_LUNCH").performScrollTo().performClick()
 
         rule.onNodeWithTag("tab_TODAY").performClick()
         rule.waitUntilAtLeastOneExists(hasText("Breakfast bowl"), 5_000)

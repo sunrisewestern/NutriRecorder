@@ -136,6 +136,7 @@ class PhotoViewModel(app: Application, private val saved: SavedStateHandle) : An
 
     /** Runs one photo import at a time; a newer pick or capture replaces an unfinished one. */
     private fun load(block: suspend () -> File?) {
+        if (logJob?.isActive == true) return // the entries being saved need the current photo
         loadJob?.cancel()
         loadJob = viewModelScope.launch {
             try {
@@ -149,6 +150,7 @@ class PhotoViewModel(app: Application, private val saved: SavedStateHandle) : An
     }
 
     private fun setPhoto(path: String) {
+        if (logJob?.isActive == true) { File(path).delete(); return }
         job?.cancel() // an estimate still running belongs to the old photo
         discardPhotoFile()
         _photo.value = path
@@ -157,13 +159,19 @@ class PhotoViewModel(app: Application, private val saved: SavedStateHandle) : An
         _ui.value = PhotoUi.Idle
     }
 
-    /** Estimates the photo, following [hint]; with [adjust], changes the current estimate as [hint] asks instead. */
+    /**
+     * Estimates the photo following [hint], or without a photo, the food [hint] describes; with [adjust], changes
+     * the current estimate as [hint] asks instead.
+     */
     fun analyze(hint: String, adjust: Boolean = false) {
-        val path = _photo.value ?: return
+        if (logJob?.isActive == true) return
+        val path = _photo.value
+        if (path == null && hint.isBlank()) return
         val current = if (adjust) _items.value else emptyList()
         if (adjust && (current.isEmpty() || hint.isBlank())) return
-        // A failed or stopped adjustment goes back to the estimate it started from.
-        val before = (if (adjust) _ui.value as? PhotoUi.Review else null)?.copy(error = null)
+        // A failed or stopped estimate (an adjustment or one from scratch) goes back to the estimate it started
+        // from, whose items are still in _items until a new estimate replaces them.
+        val before = (_ui.value as? PhotoUi.Review)?.copy(error = null)?.takeIf { _items.value.isNotEmpty() }
         reviewBeforeAdjust = before
         job?.cancel()
         job = viewModelScope.launch {
@@ -171,9 +179,9 @@ class PhotoViewModel(app: Application, private val saved: SavedStateHandle) : An
             runCatching {
                 val reply = nutri.ai.complete(
                     AiTask.PHOTO,
-                    NutritionAi.PHOTO_SYSTEM,
-                    NutritionAi.photoPrompt(hint, current),
-                    listOf(MediaPart("image/jpeg", File(path))),
+                    NutritionAi.estimateSystem(photo = path != null),
+                    NutritionAi.photoPrompt(hint, current, photo = path != null),
+                    listOfNotNull(path?.let { MediaPart("image/jpeg", File(it)) }),
                 ) { chars -> _ui.value = PhotoUi.Analyzing(chars) }
                 reply to NutritionAi.parsePhoto(reply.text)
             }.onSuccess { (reply, estimate) ->
@@ -183,7 +191,7 @@ class PhotoViewModel(app: Application, private val saved: SavedStateHandle) : An
                     return@onSuccess
                 }
                 _items.value = estimate.items
-                _ui.value = if (estimate.items.isEmpty()) PhotoUi.Error(estimate.notes.ifBlank { "No food found in the photo." })
+                _ui.value = if (estimate.items.isEmpty()) PhotoUi.Error(estimate.notes.ifBlank { if (path != null) "No food found in the photo." else "No food found in the description." })
                 else PhotoUi.Review(estimate.notes, reply.providerLabel)
             }.onFailure { e ->
                 if (e is kotlinx.coroutines.CancellationException) throw e
@@ -196,10 +204,34 @@ class PhotoViewModel(app: Application, private val saved: SavedStateHandle) : An
 
     private var reviewBeforeAdjust: PhotoUi.Review? = null
 
+    /** Drops the photo, so the next estimate goes by the description alone. */
+    fun removePhoto() {
+        if (logJob?.isActive == true) return
+        job?.cancel()
+        loadJob?.cancel()
+        discardPhotoFile()
+        _photo.value = null
+        saved.remove<String>(KEY_PHOTO)
+        // An estimate already made stays (it can be logged without the photo); one in progress is dropped.
+        _ui.value = when (val u = _ui.value) {
+            is PhotoUi.Review -> u
+            is PhotoUi.Analyzing -> reviewBeforeAdjust ?: PhotoUi.Idle
+            else -> PhotoUi.Idle
+        }
+        reviewBeforeAdjust = null
+        dropItemsWithoutReview()
+    }
+
     fun cancel() {
         job?.cancel()
         _ui.value = reviewBeforeAdjust ?: PhotoUi.Idle
         reviewBeforeAdjust = null
+        dropItemsWithoutReview()
+    }
+
+    /** Items only show in the review card: without one they would hide the description box and Estimate button. */
+    private fun dropItemsWithoutReview() {
+        if (_ui.value !is PhotoUi.Review) _items.value = emptyList()
     }
 
     fun setItems(list: List<EstimatedItem>) { _items.value = list }
@@ -208,6 +240,9 @@ class PhotoViewModel(app: Application, private val saved: SavedStateHandle) : An
         val list = _items.value
         if (list.isEmpty() || logJob?.isActive == true) return
         val path = _photo.value
+        job?.cancel() // an estimate finishing now would replace what is being logged
+        loadJob?.cancel()
+        reviewBeforeAdjust = null
         logJob = viewModelScope.launch {
             try {
                 nutri.repository.log(
@@ -241,7 +276,7 @@ class PhotoViewModel(app: Application, private val saved: SavedStateHandle) : An
         val list = _items.value
         if (list.isEmpty()) return
         val photo = _photo.value
-        viewModelScope.launch {
+        saveMealJob = viewModelScope.launch {
             // The meal gets its own small copy: the photo itself belongs to the diary (or is discarded).
             val thumb = photo?.let { p -> runCatching { Photos.thumbnail(getApplication(), Uri.fromFile(File(p))) }.getOrNull() }
             nutri.repository.saveMeal(
@@ -252,6 +287,8 @@ class PhotoViewModel(app: Application, private val saved: SavedStateHandle) : An
             )
         }
     }
+
+    private var saveMealJob: Job? = null
 
     /** Leaving without logging: the photo isn't needed. */
     fun discard() {
@@ -271,7 +308,9 @@ class PhotoViewModel(app: Application, private val saved: SavedStateHandle) : An
      */
     private fun discardPhotoFile() {
         val path = _photo.value ?: return
+        val savingMeal = saveMealJob // still making the meal's thumbnail from this photo
         nutri.appScope.launch(Dispatchers.IO) {
+            savingMeal?.join()
             if (nutri.database.entryDao().countWithPhoto(path) == 0) File(path).delete()
         }
     }

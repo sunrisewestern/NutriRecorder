@@ -148,22 +148,37 @@ object NutritionAi {
         best single estimate rather than a range. Reply with JSON only, no prose and no code fences.
     """.trimIndent()
 
+    /** For an estimate from a description alone (no photo). */
+    val DESCRIPTION_SYSTEM = """
+        You are a careful nutrition analyst. From a person's description of what they ate or drank you estimate
+        each food, how much of it there was, and its energy and macronutrients. When no amount is given, assume a
+        typical single portion. Count cooking oil, butter, dressings and sauces that are likely present. When
+        unsure, give your best single estimate rather than a range. Reply with JSON only, no prose and no code fences.
+    """.trimIndent()
+
+    fun estimateSystem(photo: Boolean): String = if (photo) PHOTO_SYSTEM else DESCRIPTION_SYSTEM
+
     /**
-     * The photo request. [hint]: the person's notes or instructions. [current]: an earlier estimate of the same
-     * photo to change as [hint] asks; the answer is then the complete new list.
+     * The estimate request. [hint]: the person's notes or instructions, or with no [photo], their description of
+     * what they ate. [current]: an earlier estimate to change as [hint] asks; the answer is then the complete new list.
      */
-    fun photoPrompt(hint: String, current: List<EstimatedItem> = emptyList()): String = buildString {
+    fun photoPrompt(hint: String, current: List<EstimatedItem> = emptyList(), photo: Boolean = true): String = buildString {
+        val source = if (photo) "the photo" else "the description"
         if (current.isEmpty()) {
-            appendLine("Estimate every distinct food or drink in this photo.")
-            if (hint.isNotBlank()) appendLine("Notes and instructions from the person who ate it (follow them; trust them over the photo): ${hint.trim()}")
+            if (photo) {
+                appendLine("Estimate every distinct food or drink in this photo.")
+                if (hint.isNotBlank()) appendLine("Notes and instructions from the person who ate it (follow them; trust them over the photo): ${hint.trim()}")
+            } else {
+                appendLine("Estimate every distinct food or drink in this description of what the person ate: ${hint.trim()}")
+            }
         } else {
-            appendLine("You estimated this photo before. Update the estimate as the person asks. Your current items:")
+            appendLine("You estimated ${if (photo) "this photo" else "what the person ate"} before. Update the estimate as the person asks. Your current items:")
             current.forEach { appendLine(jsonLine(listOf("name" to it.name, "grams" to it.grams) + nutrientFields(it.nutrients))) }
             appendLine(
                 "Reply with the complete updated list: keep each item the request doesn't change with its exact values, " +
                     "scale an item's nutrients with its new amount, leave out items to remove and add new ones.",
             )
-            appendLine("The person's request (follow it; trust it over the photo): ${hint.trim()}")
+            appendLine("The person's request (follow it${if (photo) "; trust it over the photo" else ""}): ${hint.trim()}")
         }
         appendLine(
             """
@@ -171,8 +186,8 @@ object NutritionAi {
             {"items":[{"name":"grilled chicken breast","grams":150,"kcal":248,"protein_g":46,"carbs_g":0,"fat_g":5.4,
             "fiber_g":0,"sugar_g":0,"sodium_mg":110,"confidence":"high|medium|low"}],
             "notes":"one short sentence on the main assumptions"}
-            Use the language of the notes for food names if the notes are not in English.
-            If there is no food in the photo, reply {"items":[],"notes":"why"}.
+            Use the language of the ${if (photo) "notes" else "description"} for food names if ${if (photo) "the notes are" else "it is"} not in English.
+            If there is no food in $source, reply {"items":[],"notes":"why"}.
             """.trimIndent(),
         )
     }

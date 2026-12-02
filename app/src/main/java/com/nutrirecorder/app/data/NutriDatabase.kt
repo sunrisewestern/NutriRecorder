@@ -182,10 +182,12 @@ interface BackupDao {
         LogEntryEntity::class, HcPendingDelete::class, FoodEntity::class, MealEntity::class,
         MealItemEntity::class, TargetEntity::class, AiProviderEntity::class, DayTargetEntity::class,
     ],
-    version = 3,
+    version = 4,
     exportSchema = true,
-    // 2: weekday plans on targets, per-day targets. 3: food and meal thumbnails.
-    autoMigrations = [androidx.room.AutoMigration(from = 1, to = 2), androidx.room.AutoMigration(from = 2, to = 3)],
+    // 2: weekday plans on targets, per-day targets. 3: food and meal thumbnails. 4: when a food was last edited.
+    autoMigrations = [
+        androidx.room.AutoMigration(from = 1, to = 2), androidx.room.AutoMigration(from = 2, to = 3), androidx.room.AutoMigration(from = 3, to = 4),
+    ],
 )
 abstract class NutriDatabase : RoomDatabase() {
     abstract fun entryDao(): EntryDao

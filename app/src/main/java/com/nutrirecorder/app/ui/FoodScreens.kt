@@ -9,6 +9,7 @@ import androidx.core.content.FileProvider
 import java.io.File
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -64,6 +65,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.runtime.mutableStateOf
@@ -195,11 +197,12 @@ private fun ResultHeader(text: String, modifier: Modifier = Modifier) {
     Text(text, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary, modifier = modifier.padding(top = 12.dp, bottom = 4.dp))
 }
 
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-fun FoodRow(f: FoodEntity, onClick: () -> Unit, trailing: @Composable (() -> Unit)? = null) {
+fun FoodRow(f: FoodEntity, onClick: () -> Unit, onLongClick: (() -> Unit)? = null, trailing: @Composable (() -> Unit)? = null) {
     val basis = if (f.per100g) "per 100 g" else "per ${f.servingLabel.ifBlank { "serving" }}"
     Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable(onClick = onClick).padding(vertical = 8.dp, horizontal = 4.dp).testTag("food_${f.id}_${f.sourceId}"),
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).combinedClickable(onClick = onClick, onLongClick = onLongClick, onLongClickLabel = onLongClick?.let { "More options" }).padding(vertical = 8.dp, horizontal = 4.dp).testTag("food_${f.id}_${f.sourceId}"),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         f.photoPath?.let { PhotoThumb(it, Modifier.size(44.dp).testTag("food_thumb_${f.id}")); Spacer(Modifier.size(10.dp)) }
@@ -239,10 +242,11 @@ fun HitRow(h: FoodHit, onClick: () -> Unit) {
     }
 }
 
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-fun MealRow(m: MealWithItems, onClick: () -> Unit, trailing: @Composable (() -> Unit)? = null) {
+fun MealRow(m: MealWithItems, onClick: () -> Unit, onLongClick: (() -> Unit)? = null, trailing: @Composable (() -> Unit)? = null) {
     Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable(onClick = onClick).padding(vertical = 8.dp, horizontal = 4.dp).testTag("meal_${m.meal.id}"),
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).combinedClickable(onClick = onClick, onLongClick = onLongClick, onLongClickLabel = onLongClick?.let { "More options" }).padding(vertical = 8.dp, horizontal = 4.dp).testTag("meal_${m.meal.id}"),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         m.meal.photoPath?.let { PhotoThumb(it, Modifier.size(44.dp).testTag("meal_thumb_${m.meal.id}")); Spacer(Modifier.size(10.dp)) }
@@ -309,11 +313,15 @@ fun AddFoodScreen(
     val search by vm.search.collectAsStateWithLifecycle()
     val foods by vm.foods.collectAsStateWithLifecycle()
     val meals by vm.meals.collectAsStateWithLifecycle()
+    val sort by vm.sort.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var tab by rememberSaveable { mutableStateOf(if (startMode == AddMode.MEALS) 2 else 0) }
     var picked by remember { mutableStateOf<FoodEntity?>(null) }
+    var detailFood by remember { mutableStateOf<FoodEntity?>(null) }
+    val sortedFoods = remember(foods, sort) { foods.sortedFoods(sort) }
+    val sortedMeals = remember(meals, sort) { meals.sortedMeals(sort) }
     var pickedMeal by remember { mutableStateOf<MealWithItems?>(null) }
     var notFound by remember { mutableStateOf<String?>(null) }
     var scanning by remember { mutableStateOf(false) }
@@ -362,20 +370,23 @@ fun AddFoodScreen(
                         searchResults(search, onPick = { picked = it }, onSubmit = vm::submitSearch)
                     }
                 }
-                1 -> LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
+                1 -> key(sort) { LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
                     item {
-                        Row {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
                             TextButton(onClick = { onCreateFood(null, false) }, modifier = Modifier.testTag("add_new_food")) { Icon(Icons.Filled.Add, null); Text("New food") }
                             TextButton(onClick = { onCreateFood(null, true) }, modifier = Modifier.testTag("add_from_label")) { Text("Photo + AI") }
+                            Spacer(Modifier.weight(1f))
+                            if (foods.isNotEmpty()) LibrarySortButton(sort, vm::setSort)
                         }
                     }
                     if (foods.isEmpty()) item { EmptyHint("No saved foods yet. Foods you log from a search are kept here.") }
-                    items(foods, key = { it.id }) { f -> FoodRow(f, onClick = { picked = f }) }
-                }
-                else -> LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
+                    items(sortedFoods, key = { it.id }) { f -> FoodRow(f, onClick = { detailFood = f }) }
+                } }
+                else -> key(sort) { LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
+                    if (meals.isNotEmpty()) item { Row { Spacer(Modifier.weight(1f)); LibrarySortButton(sort, vm::setSort) } }
                     if (meals.isEmpty()) item { EmptyHint("No meals yet. Create them in the Foods tab, or save a meal from the diary.") }
-                    items(meals, key = { it.meal.id }) { m -> MealRow(m, onClick = { pickedMeal = m }) }
-                }
+                    items(sortedMeals, key = { it.meal.id }) { m -> MealRow(m, onClick = { pickedMeal = m }) }
+                } }
             }
         }
     }
@@ -389,8 +400,11 @@ fun AddFoodScreen(
             onConfirm = { amount, unit, s -> vm.logFood(day, s, f, amount, unit); picked = null },
         )
     }
+    detailFood?.let { f ->
+        FoodDetailDialog(f, slot, onDismiss = { detailFood = null }, onAdd = { amount, unit, s -> vm.logFood(day, s, f, amount, unit); detailFood = null })
+    }
     pickedMeal?.let { m ->
-        MealLogDialog(m, slot, onDismiss = { pickedMeal = null }) { servings, s -> vm.logMeal(day, s, m, servings); pickedMeal = null }
+        MealDetailDialog(m, slot, onDismiss = { pickedMeal = null }, onAdd = { servings, s -> vm.logMeal(day, s, m, servings); pickedMeal = null })
     }
     notFound?.let { code ->
         AlertDialog(
@@ -406,28 +420,6 @@ fun AddFoodScreen(
             dismissButton = { TextButton(onClick = { notFound = null }) { Text("Cancel") } },
         )
     }
-}
-
-@Composable
-fun MealLogDialog(meal: MealWithItems, slot: MealSlot, onDismiss: () -> Unit, onConfirm: (Double, MealSlot) -> Unit) {
-    var servings by rememberSaveable { mutableStateOf("1") }
-    var s by remember { mutableStateOf(slot) }
-    val k = servings.toAmount() ?: 0.0
-    val n = meal.perServing.scale(k)
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(meal.meal.name) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                NumberField("Servings", servings, { servings = it }, Modifier.fillMaxWidth(), testTag = "meal_servings")
-                Text("${fmtKcal(n.kcal)} kcal", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                MacroLine(n)
-                SlotChipsWrapped(s) { s = it }
-            }
-        },
-        confirmButton = { TextButton(onClick = { onConfirm(k, s) }, enabled = k > 0, modifier = Modifier.testTag("meal_log_confirm")) { Text("Add") } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
-    )
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -446,9 +438,17 @@ fun FoodsTab(
     val search by vm.search.collectAsStateWithLifecycle()
     val foods by vm.foods.collectAsStateWithLifecycle()
     val meals by vm.meals.collectAsStateWithLifecycle()
+    val sort by vm.sort.collectAsStateWithLifecycle()
     var picked by remember { mutableStateOf<FoodEntity?>(null) }
-    var logMeal by remember { mutableStateOf<MealWithItems?>(null) }
+    // Detail pop-ups and long-press menus hold ids, so they show the latest values after an edit.
+    var detailFood by remember { mutableStateOf<Long?>(null) }
+    var detailMeal by remember { mutableStateOf<Long?>(null) }
+    var menuFood by remember { mutableStateOf<Long?>(null) }
+    var menuMeal by remember { mutableStateOf<Long?>(null) }
+    var deleteFood by remember { mutableStateOf<FoodEntity?>(null) }
+    var deleteMeal by remember { mutableStateOf<MealWithItems?>(null) }
     var filter by rememberSaveable { mutableStateOf("") }
+    var mealFilter by rememberSaveable { mutableStateOf("") }
     var scanning by remember { mutableStateOf(false) }
     val snackbar = remember { SnackbarHostState() }
     val context = LocalContext.current
@@ -470,26 +470,51 @@ fun FoodsTab(
             Spacer(Modifier.height(8.dp))
             when (tab) {
                 0 -> {
-                    OutlinedTextField(filter, { filter = it }, placeholder = { Text("Filter") }, singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp))
-                    val shown = foods.filter { filter.isBlank() || it.name.contains(filter, true) || it.brand.contains(filter, true) }
-                    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 88.dp)) {
+                    LibraryFilter(filter, { filter = it }, sort, vm::setSort, "food_filter")
+                    val shown = remember(foods, sort, filter) {
+                        foods.sortedFoods(sort).filter { filter.isBlank() || it.name.contains(filter, true) || it.brand.contains(filter, true) }
+                    }
+                    // A new order starts at the top (keyed state), not wherever the old first item moved to.
+                    key(sort) { LazyColumn(Modifier.fillMaxSize().testTag("food_list"), contentPadding = PaddingValues(bottom = 88.dp)) {
                         if (shown.isEmpty()) item { EmptyHint("Your foods: ones you create, and online foods you log or save.") }
                         items(shown, key = { it.id }) { f ->
-                            FoodRow(f, onClick = { onEditFood(f.id) }) {
-                                IconButton(onClick = { vm.toggleFavorite(f) }) {
-                                    Icon(if (f.favorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder, if (f.favorite) "Unfavourite" else "Favourite", tint = if (f.favorite) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant)
+                            Box {
+                                FoodRow(f, onClick = { detailFood = f.id }, onLongClick = { menuFood = f.id }) {
+                                    IconButton(onClick = { vm.toggleFavorite(f) }) {
+                                        Icon(if (f.favorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder, if (f.favorite) "Unfavourite" else "Favourite", tint = if (f.favorite) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
                                 }
+                                LibraryItemMenu(
+                                    expanded = menuFood == f.id,
+                                    onDismiss = { menuFood = null },
+                                    onAdd = { detailFood = f.id },
+                                    onEdit = { onEditFood(f.id) },
+                                    onDelete = { deleteFood = f },
+                                )
                             }
                         }
-                    }
+                    } }
                 }
-                1 -> LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 88.dp)) {
-                    if (meals.isEmpty()) item { EmptyHint("Meals you build here (or save from the diary) can be logged in one tap.") }
-                    items(meals, key = { it.meal.id }) { m ->
-                        MealRow(m, onClick = { onEditMeal(m.meal.id) }) {
-                            TextButton(onClick = { logMeal = m }, modifier = Modifier.testTag("log_meal_${m.meal.id}")) { Text("Log") }
-                        }
+                1 -> {
+                    LibraryFilter(mealFilter, { mealFilter = it }, sort, vm::setSort, "meal_filter")
+                    val shown = remember(meals, sort, mealFilter) {
+                        meals.sortedMeals(sort).filter { mealFilter.isBlank() || it.meal.name.contains(mealFilter, true) }
                     }
+                    key(sort) { LazyColumn(Modifier.fillMaxSize().testTag("meal_list"), contentPadding = PaddingValues(bottom = 88.dp)) {
+                        if (shown.isEmpty()) item { EmptyHint("Meals you build here (or save from the diary) can be logged in one tap.") }
+                        items(shown, key = { it.meal.id }) { m ->
+                            Box {
+                                MealRow(m, onClick = { detailMeal = m.meal.id }, onLongClick = { menuMeal = m.meal.id })
+                                LibraryItemMenu(
+                                    expanded = menuMeal == m.meal.id,
+                                    onDismiss = { menuMeal = null },
+                                    onAdd = { detailMeal = m.meal.id },
+                                    onEdit = { onEditMeal(m.meal.id) },
+                                    onDelete = { deleteMeal = m },
+                                )
+                            }
+                        }
+                    } }
                 }
                 else -> {
                     SearchField(search.query, vm::setQuery, onScan = {
@@ -519,20 +544,52 @@ fun FoodsTab(
         }
     }
 
+    val now = MealSlot.forTime(java.time.LocalTime.now())
     picked?.let { f ->
         PortionDialog(
             food = f,
-            slot = MealSlot.forTime(java.time.LocalTime.now()),
+            slot = now,
             confirmLabel = "Log today",
             onDismiss = { picked = null },
             onConfirm = { amount, unit, s -> vm.logFood(LocalDate.now(), s, f, amount, unit); picked = null },
             extraAction = if (f.id == 0L || !f.favorite) "Save" to { vm.saveToLibrary(f); picked = null } else null,
         )
     }
-    logMeal?.let { m ->
-        MealLogDialog(m, MealSlot.forTime(java.time.LocalTime.now()), onDismiss = { logMeal = null }) { servings, s ->
-            vm.logMeal(LocalDate.now(), s, m, servings); logMeal = null
-        }
+    // A food or meal deleted while its pop-up was about to open: forget it (outside composition).
+    LaunchedEffect(detailFood, detailMeal, foods, meals) {
+        if (detailFood != null && foods.none { it.id == detailFood }) detailFood = null
+        if (detailMeal != null && meals.none { it.meal.id == detailMeal }) detailMeal = null
+    }
+    detailFood?.let { id -> foods.firstOrNull { it.id == id } }?.let { f ->
+        FoodDetailDialog(
+            f, now,
+            onDismiss = { detailFood = null },
+            onAdd = { amount, unit, s -> vm.logFood(LocalDate.now(), s, f, amount, unit); detailFood = null },
+            onEdit = { detailFood = null; onEditFood(f.id) },
+        )
+    }
+    detailMeal?.let { id -> meals.firstOrNull { it.meal.id == id } }?.let { m ->
+        MealDetailDialog(
+            m, now,
+            onDismiss = { detailMeal = null },
+            onAdd = { servings, s -> vm.logMeal(LocalDate.now(), s, m, servings); detailMeal = null },
+            onEdit = { detailMeal = null; onEditMeal(m.meal.id) },
+        )
+    }
+    deleteFood?.let { f ->
+        ConfirmDeleteDialog(f.name, "My foods", onDismiss = { deleteFood = null }) { vm.deleteFood(f); deleteFood = null }
+    }
+    deleteMeal?.let { m ->
+        ConfirmDeleteDialog(m.meal.name, "My meals", onDismiss = { deleteMeal = null }) { vm.deleteMeal(m.meal); deleteMeal = null }
+    }
+}
+
+/** Filter box with the sort button beside it. */
+@Composable
+private fun LibraryFilter(text: String, onText: (String) -> Unit, sort: LibrarySort, onSort: (LibrarySort) -> Unit, tag: String) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        OutlinedTextField(text, onText, placeholder = { Text("Filter") }, singleLine = true, modifier = Modifier.weight(1f).testTag(tag), shape = RoundedCornerShape(14.dp))
+        LibrarySortButton(sort, onSort)
     }
 }
 

@@ -235,10 +235,10 @@ fun PortionDialog(
     onConfirm: (amount: Double, unit: PortionUnit, slot: MealSlot) -> Unit,
     extraAction: Pair<String, () -> Unit>? = null,
 ) {
-    var unit by remember(food) { mutableStateOf(food.defaultUnit) }
-    var amountText by rememberSaveable(food.id, food.sourceId) {
-        mutableStateOf(if (food.defaultUnit == PortionUnit.GRAM) fmt(food.servingGrams ?: 100.0) else "1")
-    }
+    // Saved with the amount, so the two never disagree (an amount typed in servings read as grams).
+    var savedUnit by rememberSaveable(food.id, food.sourceId) { mutableStateOf(food.defaultUnit) }
+    val unit = savedUnit.takeIf { it in food.units } ?: food.defaultUnit
+    var amountText by rememberSaveable(food.id, food.sourceId) { mutableStateOf(defaultAmountText(food)) }
     var chosenSlot by remember { mutableStateOf(slot ?: MealSlot.SNACK) }
     val amount = amountText.toAmount() ?: 0.0
     val n = food.nutrientsFor(amount, unit)
@@ -248,37 +248,7 @@ fun PortionDialog(
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (food.brand.isNotBlank()) Text(food.brand, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    NumberField(
-                        label = "Amount",
-                        value = amountText,
-                        onValueChange = { amountText = it },
-                        modifier = Modifier.weight(1f),
-                        suffix = if (unit == PortionUnit.GRAM) "g" else "×",
-                        testTag = "portion_amount",
-                    )
-                }
-                if (food.units.size > 1) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        food.units.forEach { u ->
-                            FilterChip(
-                                selected = u == unit,
-                                onClick = {
-                                    if (u != unit) {
-                                        // Keep the same quantity when switching units.
-                                        val grams = food.gramsFor(amount, unit)
-                                        amountText = when (u) {
-                                            PortionUnit.GRAM -> fmt(grams ?: 100.0)
-                                            PortionUnit.SERVING -> fmt(((grams ?: 0.0) / (food.servingGrams ?: 1.0)).takeIf { it > 0 } ?: 1.0)
-                                        }
-                                        unit = u
-                                    }
-                                },
-                                label = { Text(if (u == PortionUnit.GRAM) "grams" else food.servingLabel.ifBlank { "servings" }, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                            )
-                        }
-                    }
-                }
+                PortionInput(food, amountText, { amountText = it }, unit, { savedUnit = it })
                 Text("${fmtKcal(n.kcal)} kcal", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, modifier = Modifier.testTag("portion_kcal"))
                 MacroLine(n)
                 if (slot != null) SlotChipsWrapped(chosenSlot) { chosenSlot = it }
@@ -294,6 +264,45 @@ fun PortionDialog(
             }
         },
     )
+}
+
+/** The amount a portion of [food] starts at: one serving, or 100 g when servings have no weight. */
+fun defaultAmountText(food: FoodEntity): String = if (food.defaultUnit == PortionUnit.GRAM) fmt(food.servingGrams ?: 100.0) else "1"
+
+/** Amount field and unit chips for a portion of [food]; switching units keeps the same quantity. */
+@Composable
+fun PortionInput(food: FoodEntity, amountText: String, onAmountText: (String) -> Unit, unit: PortionUnit, onUnit: (PortionUnit) -> Unit) {
+    val amount = amountText.toAmount() ?: 0.0
+    NumberField(
+        label = "Amount",
+        value = amountText,
+        onValueChange = onAmountText,
+        modifier = Modifier.fillMaxWidth(),
+        suffix = if (unit == PortionUnit.GRAM) "g" else "×",
+        testTag = "portion_amount",
+    )
+    if (food.units.size > 1) {
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            food.units.forEach { u ->
+                FilterChip(
+                    selected = u == unit,
+                    onClick = {
+                        if (u != unit) {
+                            val grams = food.gramsFor(amount, unit)
+                            onAmountText(
+                                when (u) {
+                                    PortionUnit.GRAM -> fmt(grams ?: 100.0)
+                                    PortionUnit.SERVING -> fmt(((grams ?: 0.0) / (food.servingGrams ?: 1.0)).takeIf { it > 0 } ?: 1.0)
+                                },
+                            )
+                            onUnit(u)
+                        }
+                    },
+                    label = { Text(if (u == PortionUnit.GRAM) "grams" else food.servingLabel.ifBlank { "servings" }, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                )
+            }
+        }
+    }
 }
 
 /** Slot chips in two rows (fits dialogs). */

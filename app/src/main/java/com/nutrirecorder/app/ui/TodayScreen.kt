@@ -91,7 +91,7 @@ import java.time.format.DateTimeFormatter
 enum class AddMode(val label: String, val description: String) {
     SEARCH("Search food", "Your foods, Open Food Facts and USDA"),
     MEALS("My meals", "Log a saved meal or recipe"),
-    PHOTO("Photo (AI)", "Take a picture and let AI estimate it"),
+    PHOTO("Photo (AI)", "Take a picture or describe what you ate; AI estimates it"),
     BARCODE("Scan barcode", "Look up a packaged food"),
     LABEL("New food with AI", "Photograph the food or its nutrition label; AI fills in a food to keep"),
     QUICK("Quick add", "Type calories and macros"),

@@ -67,6 +67,17 @@ class FoodsViewModel(app: Application) : AndroidViewModel(app) {
     private val nutri = app as NutriApp
     private val repo get() = nutri.repository
 
+    private val prefs = app.getSharedPreferences(LIBRARY_PREFS, android.content.Context.MODE_PRIVATE)
+    private val _sort = MutableStateFlow(LibrarySort.decode(prefs.getString(KEY_SORT, null)))
+    /** Order of My foods and My meals (kept across restarts). */
+    val sort: StateFlow<LibrarySort> = _sort.asStateFlow()
+
+    fun setSort(s: LibrarySort) {
+        _sort.value = s
+        prefs.edit().putString(KEY_SORT, s.encode()).apply()
+    }
+
+    /** In database order (Recently used); the library screens apply [sort]. */
     val foods: StateFlow<List<FoodEntity>> = repo.observeFoods().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     val meals: StateFlow<List<MealWithItems>> = repo.observeMeals().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
@@ -134,13 +145,13 @@ class FoodsViewModel(app: Application) : AndroidViewModel(app) {
 
     fun saveToLibrary(food: FoodEntity) = viewModelScope.launch {
         val stored = repo.remember(food)
-        if (!stored.favorite) repo.saveFood(stored.copy(favorite = true))
+        if (!stored.favorite) repo.saveFood(stored.copy(favorite = true), edited = false)
         _messages.tryEmit("Saved ${food.name} to My foods")
     }
 
     fun saveFood(food: FoodEntity, onSaved: (Long) -> Unit = {}) = viewModelScope.launch { onSaved(repo.saveFood(food)) }
     fun deleteFood(food: FoodEntity) = viewModelScope.launch { repo.deleteFood(food); _messages.tryEmit("Deleted ${food.name}") }
-    fun toggleFavorite(food: FoodEntity) = viewModelScope.launch { repo.saveFood(food.copy(favorite = !food.favorite)) }
+    fun toggleFavorite(food: FoodEntity) = viewModelScope.launch { repo.saveFood(food.copy(favorite = !food.favorite), edited = false) }
 
     suspend fun food(id: Long): FoodEntity? = repo.food(id)
     suspend fun meal(id: Long): MealWithItems? = repo.meal(id)
@@ -325,6 +336,11 @@ class FoodsViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     override fun onCleared() { aiPhotos.clear() }
+
+    companion object {
+        const val LIBRARY_PREFS = "library"
+        const val KEY_SORT = "sort"
+    }
 
     /** A blank custom food, optionally for a scanned barcode nobody knew. */
     fun newFood(barcode: String? = null) = FoodEntity(name = "", source = FoodSource.CUSTOM, sourceId = barcode, nutrients = com.nutrirecorder.app.data.Nutrients())

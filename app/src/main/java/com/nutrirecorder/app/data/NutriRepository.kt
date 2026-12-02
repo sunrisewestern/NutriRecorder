@@ -237,7 +237,11 @@ class NutriRepository(
     suspend fun foodByBarcode(code: String): FoodEntity? =
         foods.bySource(FoodSource.CUSTOM, code) ?: foods.bySource(FoodSource.OFF, code)
 
-    suspend fun saveFood(f: FoodEntity): Long = if (f.id == 0L) foods.insert(f) else { foods.update(f); f.id }
+    /** [edited]: the food's own values changed (sets [FoodEntity.updatedAt]); false for favouriting. */
+    suspend fun saveFood(f: FoodEntity, edited: Boolean = true): Long {
+        val g = if (edited) f.copy(updatedAt = System.currentTimeMillis()) else f
+        return if (g.id == 0L) foods.insert(g) else { foods.update(g); g.id }
+    }
     suspend fun deleteFood(f: FoodEntity) = foods.delete(f)
 
     /** Stores an online food in the library (once per source id) and returns the stored copy. */

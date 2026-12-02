@@ -86,7 +86,7 @@ fun PhotoScreen(vm: PhotoViewModel, day: LocalDate, slot: MealSlot, onClose: () 
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Photo estimate · ${dayTitle(day, LocalDate.now())}") },
+                title = { Text("AI estimate · ${dayTitle(day, LocalDate.now())}") },
                 navigationIcon = { IconButton(onClick = ::close, modifier = Modifier.testTag("close_photo")) { Icon(Icons.Filled.ArrowBack, "Back") } },
             )
         },
@@ -94,19 +94,25 @@ fun PhotoScreen(vm: PhotoViewModel, day: LocalDate, slot: MealSlot, onClose: () 
         LazyColumn(Modifier.padding(pad).consumeWindowInsets(pad).imePadding().fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             item {
                 if (provider == null) {
-                    SectionCard("AI provider needed", subtitle = "Photo estimates use your own AI provider (Claude, GPT, Gemini, …) with a model that accepts images.") {
+                    SectionCard("AI provider needed", subtitle = "AI estimates use your own AI provider (Claude, GPT, Gemini, …); for photos, a model that accepts images.") {
                         Button(onClick = onOpenAiSettings) { Text("Set up AI") }
                     }
                 } else {
                     Text("Using $provider", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.testTag("photo_provider"))
                 }
             }
-            // Instructions can be typed before the photo is taken; they go with the first estimate.
+            // Without a photo the text is the description of the food; with one, instructions for the estimate.
+            // Either way it can be typed first and goes with the first estimate.
             if (items.isEmpty()) item {
                 OutlinedTextField(
                     hint, { hint = it },
-                    label = { Text("Instructions for the AI (optional)") },
-                    placeholder = { Text("e.g. large bowl, cooked in olive oil, I ate half, ignore the drink") },
+                    label = { Text(if (photo == null) "Describe what you ate, or add a photo" else "Instructions for the AI (optional)") },
+                    placeholder = {
+                        Text(
+                            if (photo == null) "e.g. two scrambled eggs with butter, a slice of sourdough toast and a latte"
+                            else "e.g. large bowl, cooked in olive oil, I ate half, ignore the drink",
+                        )
+                    },
                     minLines = 2,
                     modifier = Modifier.fillMaxWidth().testTag("photo_hint"),
                 )
@@ -126,13 +132,18 @@ fun PhotoScreen(vm: PhotoViewModel, day: LocalDate, slot: MealSlot, onClose: () 
             }
             photo?.let { path ->
                 item { PhotoPreview(path) }
-                if (ui !is PhotoUi.Analyzing) {
-                    item {
-                        if (items.isEmpty()) Button(onClick = { vm.analyze(hint) }, enabled = provider != null, modifier = Modifier.fillMaxWidth().testTag("analyze")) {
-                            Text("Estimate nutrition")
-                        } else OutlinedButton(onClick = { vm.analyze(hint) }, enabled = provider != null, modifier = Modifier.fillMaxWidth().testTag("analyze")) {
-                            Text("Estimate again from scratch")
-                        }
+                if (ui !is PhotoUi.Analyzing) item {
+                    TextButton(onClick = vm::removePhoto, modifier = Modifier.testTag("remove_photo")) { Icon(Icons.Filled.Clear, null); Text("Remove photo") }
+                }
+            }
+            // A photo, a description, or both.
+            if (ui !is PhotoUi.Analyzing && (photo != null || items.isEmpty())) {
+                item {
+                    val ready = provider != null && (photo != null || hint.isNotBlank())
+                    if (items.isEmpty()) Button(onClick = { vm.analyze(hint) }, enabled = ready, modifier = Modifier.fillMaxWidth().testTag("analyze")) {
+                        Text(if (photo == null) "Estimate from description" else "Estimate nutrition")
+                    } else OutlinedButton(onClick = { vm.analyze(hint) }, enabled = ready, modifier = Modifier.fillMaxWidth().testTag("analyze")) {
+                        Text("Estimate again from scratch")
                     }
                 }
             }
@@ -140,7 +151,7 @@ fun PhotoScreen(vm: PhotoViewModel, day: LocalDate, slot: MealSlot, onClose: () 
                 is PhotoUi.Analyzing -> item {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         LinearProgressIndicator(Modifier.fillMaxWidth())
-                        Text(if (s.chars == 0) "Looking at your food…" else "Writing the estimate… (${s.chars} characters)", style = MaterialTheme.typography.bodySmall)
+                        Text(if (s.chars == 0) (if (photo != null) "Looking at your food…" else "Thinking about your food…") else "Writing the estimate… (${s.chars} characters)", style = MaterialTheme.typography.bodySmall)
                         TextButton(onClick = vm::cancel) { Text("Cancel") }
                     }
                 }

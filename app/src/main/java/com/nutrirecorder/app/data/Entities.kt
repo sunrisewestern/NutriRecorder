@@ -65,6 +65,8 @@ data class FoodEntity(
     val createdAt: Long = System.currentTimeMillis(),
     /** Its thumbnail, a small JPEG in [com.nutrirecorder.app.ui.Photos.thumbDir]. */
     val photoPath: String? = null,
+    /** Last edit of the food itself (not favouriting or logging). 0 for foods from before database version 4. */
+    @androidx.room.ColumnInfo(defaultValue = "0") val updatedAt: Long = System.currentTimeMillis(),
 ) {
     /** Units this food can be measured in. */
     val units: List<PortionUnit>

@@ -31,5 +31,24 @@ class MigrationTest {
         }
     }
 
+    @Test fun migrate3To4KeepsFoodsAndAddsAnEmptyEditTime() {
+        helper.createDatabase(DB, 3).use { db ->
+            db.execSQL(
+                "INSERT INTO foods (name, brand, source, sourceId, per100g, servingGrams, servingLabel, favorite, useCount, lastUsedAt, createdAt, photoPath, kcal, protein, carbs, fat) " +
+                    "VALUES ('Oats', '', 'CUSTOM', NULL, 1, NULL, '', 1, 3, 500, 1234, NULL, 370, 13, 59, 7)",
+            )
+        }
+        helper.runMigrationsAndValidate(DB, 4, true).use { db ->
+            db.query("SELECT name, favorite, createdAt, kcal, updatedAt FROM foods").use { c ->
+                c.moveToFirst()
+                assertEquals("Oats", c.getString(0))
+                assertEquals(1, c.getInt(1))
+                assertEquals(1234L, c.getLong(2))
+                assertEquals(370.0, c.getDouble(3), 0.0)
+                assertEquals(0L, c.getLong(4)) // sorting falls back to createdAt
+            }
+        }
+    }
+
     private companion object { const val DB = "migration-test.db" }
 }

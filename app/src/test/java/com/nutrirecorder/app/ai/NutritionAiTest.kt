@@ -260,4 +260,16 @@ class NutritionAiTest {
         val e = runCatching { NutritionAi.parseFood("""{"error":"label too blurry","kcal":null,"protein_g":null}""", true) }.exceptionOrNull()
         assertTrue(e!!.message!!.contains("label too blurry"))
     }
+
+    @Test fun descriptionPromptEstimatesWithoutAPhoto() {
+        val prompt = NutritionAi.photoPrompt("two eggs and toast with butter", photo = false)
+        assertTrue("description of what the person ate: two eggs and toast with butter" in prompt)
+        assertFalse("photo" in prompt)
+        assertTrue("photo" in NutritionAi.estimateSystem(true))
+        assertFalse("photo" in NutritionAi.estimateSystem(false))
+        val adjust = NutritionAi.photoPrompt("no butter", listOf(EstimatedItem("toast", 40.0, Nutrients(110.0, 4.0, 20.0, 1.5))), photo = false)
+        assertTrue("\"name\":\"toast\"" in adjust)
+        assertTrue("The person's request (follow it): no butter" in adjust)
+        assertFalse("photo" in adjust)
+    }
 }
