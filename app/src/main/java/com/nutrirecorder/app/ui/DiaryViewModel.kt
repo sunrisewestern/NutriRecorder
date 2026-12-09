@@ -85,6 +85,20 @@ class DiaryViewModel(app: Application) : AndroidViewModel(app) {
         .map { list -> list.associateBy { it.epochDay } }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
 
+    /** The first day of the week (Profile, Monday by default): the calendar's first column and the weekly budget's first day. */
+    val weekStart: StateFlow<java.time.DayOfWeek> = repo.observeWeeklySettings()
+        .map { it.weekStart }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), java.time.DayOfWeek.MONDAY)
+
+    /** The weekly budget for the shown day; null when it's off or there are no targets. */
+    val weekly: StateFlow<com.nutrirecorder.app.data.WeeklyBudget?> = _day.flatMapLatest { repo.observeWeeklyBudget(it) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    /** Counts [date] in (or leaves it out of) the weekly budget; null goes back to automatic. */
+    fun setDayCount(date: LocalDate, status: com.nutrirecorder.app.data.DayCount?) {
+        viewModelScope.launch { repo.setDayCount(date, status) }
+    }
+
     private val _dayAi = MutableStateFlow<DayAiUi>(DayAiUi.Idle)
     val dayAi: StateFlow<DayAiUi> = _dayAi.asStateFlow()
     private var dayAiJob: kotlinx.coroutines.Job? = null
@@ -224,10 +238,13 @@ class DiaryViewModel(app: Application) : AndroidViewModel(app) {
     /** Asks the "Daily adjustment" model for a minor change to the shown day's targets. */
     fun askDayAi(note: String) {
         val day = _day.value
-        val planned = targets.value.resolve(day)?.planned(day) ?: run { say("Set your daily targets in Profile first"); return }
+        val resolved = targets.value.resolve(day) ?: run { say("Set your daily targets in Profile first"); return }
         dayAiJob?.cancel()
         dayAiJob = viewModelScope.launch {
             _dayAi.value = DayAiUi.Loading()
+            // With the weekly budget on, the AI starts from the plan plus the week's share and sees the week.
+            val week = runCatching { repo.weeklyBudgetFor(day) }.getOrNull()
+            val planned = week?.weeklyPlan ?: resolved.planned(day)
             val eaten = Nutrients.sum(entries.value.map { it.nutrients })
             val training = runCatching { nutri.training.summary(10) }.getOrNull()?.toText().orEmpty()
             val burnedText = _burned.value?.let { "\nActive energy burned that day so far (Health Connect): ${it.toInt()} kcal." }.orEmpty()
@@ -245,7 +262,7 @@ class DiaryViewModel(app: Application) : AndroidViewModel(app) {
                 val reply = nutri.ai.complete(
                     com.nutrirecorder.app.ai.AiTask.DAILY,
                     com.nutrirecorder.app.ai.NutritionAi.DAILY_SYSTEM,
-                    com.nutrirecorder.app.ai.NutritionAi.dailyPrompt(dayText, planText, eatenText, training + burnedText, ProfileViewModel.profileText(nutri.profileStore.load()), note),
+                    com.nutrirecorder.app.ai.NutritionAi.dailyPrompt(dayText, planText, eatenText, training + burnedText, ProfileViewModel.profileText(nutri.profileStore.load()), note, week?.describe().orEmpty()),
                 ) { _dayAi.value = DayAiUi.Loading(it) }
                 val plan = Nutrients(planned.kcal, planned.protein, planned.carbs, planned.fat, planned.fiber)
                 DayAiUi.Result(com.nutrirecorder.app.ai.NutritionAi.parseDaily(reply.text, plan), reply.providerLabel)
@@ -263,7 +280,9 @@ class DiaryViewModel(app: Application) : AndroidViewModel(app) {
     fun setDayTarget(kcal: Double, protein: Double, carbs: Double, fat: Double, fiber: Double?, source: com.nutrirecorder.app.data.TargetSource, note: String) {
         val day = _day.value
         viewModelScope.launch {
-            repo.setDayTarget(com.nutrirecorder.app.data.DayTargetEntity(day.toEpochDay(), kcal, protein, carbs, fat, fiber, source, note))
+            // Keeps the week's share apart, so the budget doesn't count it as a bigger plan for the day.
+            val share = runCatching { repo.weeklyBudgetFor(day)?.share }.getOrNull() ?: 0.0
+            repo.setDayTarget(com.nutrirecorder.app.data.DayTargetEntity(day.toEpochDay(), kcal, protein, carbs, fat, fiber, source, note, weeklyKcal = share))
             _dayAi.value = DayAiUi.Idle
             say("Targets changed for ${dayTitle(day, LocalDate.now()).lowercase()} only")
         }

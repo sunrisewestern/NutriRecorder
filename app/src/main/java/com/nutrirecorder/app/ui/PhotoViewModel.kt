@@ -39,7 +39,7 @@ sealed class PhotoUi {
 /** Food photos: stored downscaled (EXIF rotation applied) in files/photos. */
 object Photos {
     private const val MAX_SIDE = 1568
-    private const val THUMB_SIDE = 480
+    private const val THUMB_SIDE = 1080 // sharp in the full-width preview and the enlarged viewer
 
     fun dir(context: Context): File = File(context.filesDir, "photos").apply { mkdirs() }
     fun newFile(context: Context): File = File(dir(context), "${UUID.randomUUID()}.jpg")

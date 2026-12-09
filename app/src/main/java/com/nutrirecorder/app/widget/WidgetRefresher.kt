@@ -92,7 +92,8 @@ object WidgetRefresher {
             while (true) { delay(millisUntilMidnight() + 1_000); checkDay() }
         }
         today
-            .flatMapLatest { d -> combine(repo.observeDay(d), repo.observeTargets(), repo.observeDayTargets()) { _, _, _ -> d } }
+            // The weekly budget follows the week's diary and your marks, so it covers changes to earlier days too.
+            .flatMapLatest { d -> combine(repo.observeDay(d), repo.observeTargets(), repo.observeDayTargets(), repo.observeWeeklyBudget(d)) { _, _, _, _ -> d } }
             .debounce(300)
             .catch { }
             .collect { runCatching { refresh(app) } }

@@ -135,6 +135,12 @@ fun CalorieRing(eaten: Double, target: Double?, modifier: Modifier = Modifier, s
                 color = if (remaining != null && remaining < 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.testTag("kcal_remaining"),
             )
+            if (target != null && target > 0) Text(
+                "of ${fmtKcal(target)}",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.testTag("kcal_target"),
+            )
         }
     }
 }

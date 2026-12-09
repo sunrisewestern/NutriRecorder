@@ -2,6 +2,12 @@ package com.nutrirecorder.app.profile
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.nutrirecorder.app.data.WeeklySettings
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import java.time.DayOfWeek
 
 enum class Sex(val label: String) { MALE("Male"), FEMALE("Female") }
 
@@ -100,5 +106,27 @@ class AppPrefs(context: Context) {
     var useSamsung: Boolean
         get() = p.getBoolean("src_samsung", false)
         set(v) = p.edit().putBoolean("src_samsung", v).apply()
+
+    /** The weekly budget: off by default, weeks from Monday. */
+    var weekly: WeeklySettings
+        get() = WeeklySettings(
+            enabled = p.getBoolean(WEEKLY_ON, false),
+            weekStart = p.getString(WEEK_START, null)?.let { n -> DayOfWeek.entries.firstOrNull { it.name == n } } ?: DayOfWeek.MONDAY,
+        )
+        set(v) = p.edit().putBoolean(WEEKLY_ON, v.enabled).putString(WEEK_START, v.weekStart.name).apply()
+
+    /** [weekly] now and after every change (including a backup restore). */
+    fun observeWeekly(): Flow<WeeklySettings> = callbackFlow {
+        // Any key: Android 10 reports no key for clear() (a backup restore), only the keys written after it.
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> trySend(weekly) }
+        p.registerOnSharedPreferenceChangeListener(listener)
+        trySend(weekly)
+        awaitClose { p.unregisterOnSharedPreferenceChangeListener(listener) }
+    }.distinctUntilChanged()
+
+    private companion object {
+        const val WEEKLY_ON = "weekly_budget"
+        const val WEEK_START = "week_start"
+    }
 
 }

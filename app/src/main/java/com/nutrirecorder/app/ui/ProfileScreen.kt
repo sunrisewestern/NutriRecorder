@@ -78,6 +78,7 @@ fun ProfileScreen(vm: ProfileViewModel) {
     val loadingSummary by vm.loadingSummary.collectAsStateWithLifecycle()
     val ai by vm.ai.collectAsStateWithLifecycle()
     val weekdayAi by vm.weekdayAi.collectAsStateWithLifecycle()
+    val weekly by vm.weekly.collectAsStateWithLifecycle()
     var editWeekdays by remember { mutableStateOf(false) }
     val snackbar = remember { SnackbarHostState() }
     LaunchedEffect(Unit) { vm.messages.collect { snackbar.showSnackbar(it) } }
@@ -97,6 +98,8 @@ fun ProfileScreen(vm: ProfileViewModel) {
                     onAskAi = { askAi = true },
                     weekdayPlan = current?.weekdayPlan ?: com.nutrirecorder.app.data.WeekdayPlan(),
                     onWeekdays = { editWeekdays = true },
+                    weekly = weekly,
+                    onWeekly = vm::setWeekly,
                 )
             }
             item { ProfileCard(profile, vm::update, onImport = vm::importBody, samsungInstalled = sources.samsungInstalled) }
@@ -144,6 +147,8 @@ fun TargetsCard(
     onAskAi: () -> Unit,
     weekdayPlan: com.nutrirecorder.app.data.WeekdayPlan = com.nutrirecorder.app.data.WeekdayPlan(),
     onWeekdays: (() -> Unit)? = null,
+    weekly: com.nutrirecorder.app.data.WeeklySettings? = null,
+    onWeekly: (com.nutrirecorder.app.data.WeeklySettings) -> Unit = {},
 ) {
     var showNote by remember { mutableStateOf(false) }
     SectionCard(
@@ -180,6 +185,10 @@ fun TargetsCard(
                     }
                     TextButton(onClick = onWeekdays, modifier = Modifier.testTag("weekday_edit")) { Text(if (weekdayPlan.isEmpty) "Set up" else "Edit") }
                 }
+            }
+            if (weekly != null) {
+                HorizontalDivider()
+                WeeklyBudgetSettings(weekly, onWeekly)
             }
         } else {
             Text("Set targets yourself, use the calculator, or let your AI suggest them from your profile and training.", style = MaterialTheme.typography.bodyMedium)

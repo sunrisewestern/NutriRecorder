@@ -38,7 +38,7 @@ class NutriApp : Application() {
         @Synchronized get() = db ?: NutriDatabase.create(this).also { db = it }
 
     val repository: NutriRepository
-        @Synchronized get() = repo ?: NutriRepository(database, onDiaryChanged = { if (prefs.hcAutoSync) syncHealthConnect() }).also { repo = it }
+        @Synchronized get() = repo ?: NutriRepository(database, onDiaryChanged = { if (prefs.hcAutoSync) syncHealthConnect() }, weekly = prefs.observeWeekly()).also { repo = it }
 
     val prefs by lazy { AppPrefs(this) }
     val profileStore by lazy { ProfileStore(this) }

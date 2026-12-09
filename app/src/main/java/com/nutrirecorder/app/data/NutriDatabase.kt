@@ -142,8 +142,19 @@ interface TargetDao {
 interface DayTargetDao {
     @Query("SELECT * FROM day_targets ORDER BY epochDay") fun observeAll(): Flow<List<DayTargetEntity>>
     @Query("SELECT * FROM day_targets WHERE epochDay = :day") suspend fun forDay(day: Long): DayTargetEntity?
+    @Query("SELECT * FROM day_targets ORDER BY epochDay") suspend fun all(): List<DayTargetEntity>
     @Upsert suspend fun upsert(t: DayTargetEntity)
     @Query("DELETE FROM day_targets WHERE epochDay = :day") suspend fun delete(day: Long)
+}
+
+@Dao
+interface DayStatusDao {
+    @Query("SELECT * FROM day_status WHERE epochDay BETWEEN :from AND :to ORDER BY epochDay")
+    fun observeRange(from: Long, to: Long): Flow<List<DayStatusEntity>>
+    @Query("SELECT * FROM day_status WHERE epochDay BETWEEN :from AND :to ORDER BY epochDay")
+    suspend fun range(from: Long, to: Long): List<DayStatusEntity>
+    @Upsert suspend fun upsert(s: DayStatusEntity)
+    @Query("DELETE FROM day_status WHERE epochDay = :day") suspend fun delete(day: Long)
 }
 
 /** An entry's Health Connect id and current version (for restore). */
@@ -159,6 +170,7 @@ interface BackupDao {
     @Query("SELECT * FROM meal_items ORDER BY id") suspend fun allMealItems(): List<MealItemEntity>
     @Query("SELECT * FROM targets ORDER BY effectiveFromDay") suspend fun allTargets(): List<TargetEntity>
     @Query("SELECT * FROM day_targets ORDER BY epochDay") suspend fun allDayTargets(): List<DayTargetEntity>
+    @Query("SELECT * FROM day_status ORDER BY epochDay") suspend fun allDayStatuses(): List<DayStatusEntity>
 
     @Query("DELETE FROM entries") suspend fun deleteEntries()
     @Query("DELETE FROM foods") suspend fun deleteFoods()
@@ -166,6 +178,7 @@ interface BackupDao {
     @Query("DELETE FROM meals") suspend fun deleteMeals()
     @Query("DELETE FROM targets") suspend fun deleteTargets()
     @Query("DELETE FROM day_targets") suspend fun deleteDayTargets()
+    @Query("DELETE FROM day_status") suspend fun deleteDayStatuses()
     @Query("DELETE FROM providers") suspend fun deleteProviders()
 
     @Insert(onConflict = androidx.room.OnConflictStrategy.REPLACE) suspend fun insertEntries(e: List<LogEntryEntity>)
@@ -174,6 +187,7 @@ interface BackupDao {
     @Insert(onConflict = androidx.room.OnConflictStrategy.REPLACE) suspend fun insertMealItems(i: List<MealItemEntity>)
     @Insert(onConflict = androidx.room.OnConflictStrategy.REPLACE) suspend fun insertTargets(t: List<TargetEntity>)
     @Insert(onConflict = androidx.room.OnConflictStrategy.REPLACE) suspend fun insertDayTargets(t: List<DayTargetEntity>)
+    @Insert(onConflict = androidx.room.OnConflictStrategy.REPLACE) suspend fun insertDayStatuses(s: List<DayStatusEntity>)
     @Insert(onConflict = androidx.room.OnConflictStrategy.REPLACE) suspend fun insertProviders(p: List<AiProviderEntity>)
 }
 
@@ -181,12 +195,15 @@ interface BackupDao {
     entities = [
         LogEntryEntity::class, HcPendingDelete::class, FoodEntity::class, MealEntity::class,
         MealItemEntity::class, TargetEntity::class, AiProviderEntity::class, DayTargetEntity::class,
+        DayStatusEntity::class,
     ],
-    version = 4,
+    version = 6,
     exportSchema = true,
     // 2: weekday plans on targets, per-day targets. 3: food and meal thumbnails. 4: when a food was last edited.
+    // 5: days counted in or left out of the weekly budget. 6: the weekly share in a day's own target.
     autoMigrations = [
         androidx.room.AutoMigration(from = 1, to = 2), androidx.room.AutoMigration(from = 2, to = 3), androidx.room.AutoMigration(from = 3, to = 4),
+        androidx.room.AutoMigration(from = 4, to = 5), androidx.room.AutoMigration(from = 5, to = 6),
     ],
 )
 abstract class NutriDatabase : RoomDatabase() {
@@ -198,6 +215,7 @@ abstract class NutriDatabase : RoomDatabase() {
     abstract fun providerDao(): ProviderDao
     abstract fun backupDao(): BackupDao
     abstract fun dayTargetDao(): DayTargetDao
+    abstract fun dayStatusDao(): DayStatusDao
 
     companion object {
         fun create(context: Context): NutriDatabase =

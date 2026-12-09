@@ -430,7 +430,9 @@ object NutritionAi {
         anything in their data that looks wrong. Never go below a safe minimum intake.
     """.trimIndent()
 
-    fun targetPrompt(profileText: String, trainingText: String, calculatorText: String, request: String): String = buildString {
+    fun targetPrompt(
+        profileText: String, trainingText: String, calculatorText: String, request: String, weeklyText: String = "",
+    ): String = buildString {
         appendLine("## My profile")
         appendLine(profileText)
         appendLine()
@@ -439,6 +441,15 @@ object NutritionAi {
         appendLine()
         appendLine("## Formula estimate (for reference)")
         appendLine(calculatorText.ifBlank { "Not available (profile incomplete)." })
+        if (weeklyText.isNotBlank()) {
+            appendLine()
+            appendLine("## My weekly budget and recent weeks")
+            appendLine(weeklyText.trim())
+            appendLine(
+                "Set the daily targets for an average day: the app balances the days within each week. If my logged " +
+                    "weeks show a steady gap from the plan, say whether it is a target that's hard to keep or one to change.",
+            )
+        }
         if (request.isNotBlank()) {
             appendLine()
             appendLine("## What I want")
@@ -471,7 +482,7 @@ object NutritionAi {
 
     // ---- Weekday plan ----
 
-    fun weekdayPrompt(profileText: String, trainingText: String, baseText: String, request: String): String = buildString {
+    fun weekdayPrompt(profileText: String, trainingText: String, baseText: String, request: String, weeklyText: String = ""): String = buildString {
         appendLine("## My profile")
         appendLine(profileText)
         appendLine()
@@ -480,6 +491,15 @@ object NutritionAi {
         appendLine()
         appendLine("## My current daily targets (the same every day so far)")
         appendLine(baseText)
+        if (weeklyText.isNotBlank()) {
+            appendLine()
+            appendLine("## My weekly budget and recent weeks")
+            appendLine(weeklyText.trim())
+            appendLine(
+                "The weekday plan sets each day's share of the week. Where I regularly eat more or less on a weekday " +
+                    "for a good reason (long run, social meals), plan for it, so the weekly balancing has less to correct.",
+            )
+        }
         if (request.isNotBlank()) {
             appendLine()
             appendLine("## What I want")
@@ -548,7 +568,9 @@ object NutritionAi {
         minimum intake. Reply with JSON only, no prose and no code fences.
     """.trimIndent()
 
-    fun dailyPrompt(dayText: String, planText: String, eatenText: String, trainingText: String, profileText: String, note: String): String = buildString {
+    fun dailyPrompt(
+        dayText: String, planText: String, eatenText: String, trainingText: String, profileText: String, note: String, weekText: String = "",
+    ): String = buildString {
         appendLine("## Day")
         appendLine(dayText)
         appendLine()
@@ -557,6 +579,16 @@ object NutritionAi {
         appendLine()
         appendLine("## Eaten so far that day")
         appendLine(eatenText.ifBlank { "Nothing logged yet." })
+        if (weekText.isNotBlank()) {
+            appendLine()
+            appendLine("## This week (weekly budget)")
+            appendLine(weekText.trim())
+            appendLine(
+                "Keep the week close to its budget: the weekly share is already in the plan above, so don't add it again. " +
+                    "Change the day only for what it needs (training, activity, how I feel). If that adds to or takes from the " +
+                    "week, say so in the reason; the app counts only the weekly share as the week's own and the rest as a change to the week.",
+            )
+        }
         appendLine()
         appendLine("## Training (that day and the days around it)")
         appendLine(trainingText.ifBlank { "No training data connected." })

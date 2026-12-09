@@ -172,7 +172,9 @@ class BackupManager(private val context: Context) {
         table(MEAL_ITEMS, "meal ingredients", Int.MAX_VALUE, once(dao.allMealItems()))
         table(TARGETS, "target changes", Int.MAX_VALUE, once(dao.allTargets()))
         table(DAY_TARGETS, "day targets", Int.MAX_VALUE, once(dao.allDayTargets()))
+        table(DAY_STATUS, "weekly budget days", Int.MAX_VALUE, once(dao.allDayStatuses()))
         counts.remove("meal ingredients")
+        counts.remove("weekly budget days")
         return counts
     }
 
@@ -276,7 +278,7 @@ class BackupManager(private val context: Context) {
             beforeVersions.keys.filterNot { it in restoredIds }.forEach { outbox.queue(HcPendingDelete(it)) }
             restoredIds.chunked(500).forEach { outbox.clear(it) }
 
-            dao.deleteMealItems(); dao.deleteMeals(); dao.deleteFoods(); dao.deleteTargets(); dao.deleteDayTargets()
+            dao.deleteMealItems(); dao.deleteMeals(); dao.deleteFoods(); dao.deleteTargets(); dao.deleteDayTargets(); dao.deleteDayStatuses()
             readLines(z, FOODS, 500, FoodEntity::class.java) { b, _ -> dao.insertFoods(b.map { it.copy(photoPath = thumb(it.photoPath)) }) }
             readLines(z, MEALS, 500, MealEntity::class.java) { b, _ -> dao.insertMeals(b.map { it.copy(photoPath = thumb(it.photoPath)) }) }
             readLines(z, MEAL_ITEMS, 500, MealItemEntity::class.java) { b, _ -> dao.insertMealItems(b) }
@@ -284,6 +286,8 @@ class BackupManager(private val context: Context) {
             readLines(z, TARGETS, 500, TargetEntity::class.java) { b, _ -> dao.insertTargets(b.map { @Suppress("SENSELESS_COMPARISON") if (it.weekdays == null) it.copy(weekdays = "") else it }) }
             // Backups made before per-day targets have no such table.
             if (z.getEntry(DAY_TARGETS) != null) readLines(z, DAY_TARGETS, 500, com.nutrirecorder.app.data.DayTargetEntity::class.java) { b, _ -> dao.insertDayTargets(b) }
+            // Nor before the weekly budget.
+            if (z.getEntry(DAY_STATUS) != null) readLines(z, DAY_STATUS, 500, com.nutrirecorder.app.data.DayStatusEntity::class.java) { b, _ -> dao.insertDayStatuses(b) }
         }
         if (app.prefs.hcAutoSync) app.syncHealthConnect()
     }
@@ -354,6 +358,7 @@ class BackupManager(private val context: Context) {
         private const val MEAL_ITEMS = "meal_items.jsonl"
         private const val TARGETS = "targets.jsonl"
         private const val DAY_TARGETS = "day_targets.jsonl"
+        private const val DAY_STATUS = "day_status.jsonl"
 
         /** Start of every backup file name (manual and automatic). */
         const val FILE_PREFIX = "NutriRecorder-"

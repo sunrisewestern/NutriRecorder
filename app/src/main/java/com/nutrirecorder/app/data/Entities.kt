@@ -241,6 +241,9 @@ data class DayTargetEntity(
     /** Why (the AI's reason or your note). */
     val note: String = "",
     val updatedAt: Long = System.currentTimeMillis(),
+    /** The weekly budget's share already in these numbers when they were set (kcal; 0 without it). */
+    @androidx.room.ColumnInfo(defaultValue = "0")
+    val weeklyKcal: Double = 0.0,
 )
 
 /** A library food's or meal's thumbnail. */

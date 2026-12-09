@@ -619,6 +619,27 @@ class ScreensTest {
         assertEquals(LocalDate.of(2026, 11, 3), opened)
     }
 
+    @Test fun calendarStartsTheWeekOnTheChosenDay() {
+        // 1 November 2026 is a Sunday, 2 November a Monday.
+        val month = java.time.YearMonth.of(2026, 11)
+        var first by mutableStateOf(java.time.DayOfWeek.MONDAY)
+        rule.setContent {
+            NutriRecorderTheme { ComplianceCalendar(month, emptyList(), emptyList(), emptyMap(), LocalDate.of(2026, 11, 27), {}, {}, first) }
+        }
+        fun left(tag: String) = rule.onNodeWithTag(tag).fetchSemanticsNode().boundsInRoot.left
+        fun head(i: Int) = rule.onNodeWithTag("cal_head_$i").fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsProperties.Text].joinToString()
+        // Monday first: Sunday the 1st sits in the last column, Monday the 2nd starts the next row.
+        assertEquals(java.time.DayOfWeek.MONDAY.getDisplayName(java.time.format.TextStyle.NARROW, java.util.Locale.getDefault()), head(0))
+        assertTrue(left("cal_day_1_NOT_LOGGED") > left("cal_day_2_NOT_LOGGED"))
+        assertEquals(left("cal_day_2_NOT_LOGGED"), left("cal_day_9_NOT_LOGGED"), 0.5f)
+
+        first = java.time.DayOfWeek.SUNDAY
+        rule.waitForIdle()
+        assertEquals(java.time.DayOfWeek.SUNDAY.getDisplayName(java.time.format.TextStyle.NARROW, java.util.Locale.getDefault()), head(0))
+        assertTrue(left("cal_day_1_NOT_LOGGED") < left("cal_day_2_NOT_LOGGED"))
+        assertEquals(left("cal_day_1_NOT_LOGGED"), left("cal_day_8_NOT_LOGGED"), 0.5f)
+    }
+
     @Test fun weekdayPlanDialogEditsADayAndUsesAiPlan() {
         val base = TargetEntity(0, 2400.0, 160.0, 270.0, 75.0)
         var ai by mutableStateOf<AiWeekdayUi>(AiWeekdayUi.Idle)

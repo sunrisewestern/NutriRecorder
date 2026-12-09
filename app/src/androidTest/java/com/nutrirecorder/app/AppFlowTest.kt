@@ -1,6 +1,7 @@
 package com.nutrirecorder.app
 
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.performTouchInput
@@ -13,6 +14,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ActivityScenario
@@ -28,6 +30,10 @@ import org.junit.runner.RunWith
 /**
  * End-to-end flows through MainActivity. The app is switched to an in-memory database before
  * the activity starts, so the tests neither need nor touch any real diary data.
+ *
+ * Logging without a chosen meal uses the meal for the current time, which at night is Snacks, the
+ * last card on Today and off-screen on a small display. So checks on Today scroll the list to what
+ * they look for ([waitOnToday], [assertEaten]) and pass at any time of day.
  */
 @OptIn(ExperimentalTestApi::class)
 @RunWith(AndroidJUnit4::class)
@@ -55,8 +61,8 @@ class AppFlowTest {
         rule.onNodeWithTag("quick_kcal").performTextInput("250")
         rule.onNodeWithTag("quick_protein").performTextInput("40")
         rule.onNodeWithTag("quick_confirm").performClick()
-        rule.waitUntilAtLeastOneExists(hasText("Protein shake"), 5_000)
-        rule.onNodeWithTag("kcal_eaten").assertTextEquals("250")
+        waitOnToday(hasText("Protein shake"))
+        assertEaten("250")
     }
 
     @Test fun offlineUsdaResultsShowWhileTypingAndCanBeLogged() {
@@ -68,7 +74,7 @@ class AppFlowTest {
         rule.onNodeWithTag("hit_USDA_173944").performClick()
         rule.onNodeWithTag("portion_confirm").performClick()
         rule.onNodeWithTag("tab_TODAY").performClick()
-        rule.waitUntilAtLeastOneExists(hasText("Bananas, raw"), 5_000)
+        waitOnToday(hasText("Bananas, raw"))
     }
 
     @Test fun createMealInFoodsTabAndLogIt() {
@@ -92,8 +98,8 @@ class AppFlowTest {
         rule.onNodeWithTag("detail_add_LUNCH").performScrollTo().performClick()
 
         rule.onNodeWithTag("tab_TODAY").performClick()
-        rule.waitUntilAtLeastOneExists(hasText("Breakfast bowl"), 5_000)
-        rule.onNodeWithTag("kcal_eaten").assertTextEquals("180")
+        waitOnToday(hasText("Breakfast bowl"))
+        assertEaten("180")
     }
 
     @Test fun foodCreatedFromAddScreenIsLoggedAfterSaving() {
@@ -113,8 +119,8 @@ class AppFlowTest {
         rule.waitUntilAtLeastOneExists(hasTestTag("portion_confirm"), 5_000)
         rule.onNodeWithTag("portion_amount").performTextReplacement("50")
         rule.onNodeWithTag("portion_confirm").performClick()
-        rule.waitUntilAtLeastOneExists(hasText("Oat bar"), 5_000)
-        rule.onNodeWithTag("kcal_eaten").assertTextEquals("200")
+        waitOnToday(hasText("Oat bar"))
+        assertEaten("200")
     }
 
     /** [slot]: pick the meal explicitly; by default quick add uses the meal for the current time. */
@@ -125,7 +131,20 @@ class AppFlowTest {
         rule.onNodeWithTag("quick_name").performTextInput(name)
         rule.onNodeWithTag("quick_kcal").performTextInput(kcal)
         rule.onNodeWithTag("quick_confirm").performClick()
-        rule.waitUntilAtLeastOneExists(hasText(name), 5_000)
+        waitOnToday(hasText(name))
+    }
+
+    /** Waits until Today's list holds a node matching [matcher], scrolling the list to it. */
+    private fun waitOnToday(matcher: SemanticsMatcher, timeoutMs: Long = 5_000) {
+        rule.waitUntil(timeoutMs) {
+            runCatching { rule.onNodeWithTag("today_list").performScrollToNode(matcher) }.isSuccess
+        }
+    }
+
+    /** The eaten kcal in the summary at the top of Today, scrolled back into view first. */
+    private fun assertEaten(kcal: String) {
+        rule.onNodeWithTag("today_list").performScrollToNode(hasTestTag("kcal_eaten"))
+        rule.onNodeWithTag("kcal_eaten").assertTextEquals(kcal)
     }
 
     @Test fun deleteShowsUndoThatBringsTheEntryBack() {
@@ -135,8 +154,8 @@ class AppFlowTest {
         rule.waitUntilDoesNotExist(hasText("Apple"), 5_000)
         rule.waitUntilAtLeastOneExists(hasText("Undo"), 5_000)
         rule.onNodeWithText("Undo").performClick()
-        rule.waitUntilAtLeastOneExists(hasText("Apple"), 5_000)
-        rule.onNodeWithTag("kcal_eaten").assertTextEquals("95")
+        waitOnToday(hasText("Apple"))
+        assertEaten("95")
     }
 
     @Test fun multiSelectMovesEntriesToAnotherMeal() {
@@ -170,7 +189,8 @@ class AppFlowTest {
         rule.onNodeWithTag("trends").performScrollToNode(hasTestTag("compliance_calendar"))
         val today = java.time.LocalDate.now().dayOfMonth
         rule.onNodeWithTag("cal_day_${today}_NO_TARGET").performClick()
-        rule.waitUntilAtLeastOneExists(hasText("Rice"), 5_000)
+        waitOnToday(hasText("Rice"))
+        rule.onNodeWithTag("today_list").performScrollToIndex(0) // the day title is the first item
         rule.onNodeWithTag("day_title", useUnmergedTree = true).assertTextEquals("Today")
     }
 }

@@ -89,6 +89,10 @@ data class ResolvedTarget(
     val base: TargetEntity,
     val basis: TargetBasis,
     val dayTarget: DayTargetEntity? = null,
+    /** kcal added (or taken off) by the weekly budget; already in the numbers above. */
+    val weeklyAdjust: Double = 0.0,
+    /** The weekly budget's reason ("+90 kcal: 360 under so far this week"), when it changed the day. */
+    val weeklyNote: String? = null,
 ) {
     /** The weekday plan's values for that day, i.e. what [dayTarget] replaced. */
     fun planned(day: LocalDate): ResolvedTarget = base.forWeekday(day.dayOfWeek)
@@ -102,7 +106,10 @@ data class ResolvedTarget(
         weekdays = "",
     )
 
-    fun label(day: LocalDate): String? = when (basis) {
+    fun label(day: LocalDate): String? = listOfNotNull(planLabel(day), weeklyNote).joinToString(" · ").ifBlank { null }
+
+    /** Why the plan for [day] differs from the base targets, without the weekly change. */
+    fun planLabel(day: LocalDate): String? = when (basis) {
         TargetBasis.PLAN -> null
         TargetBasis.WEEKDAY -> "${day.dayOfWeek.getDisplayName(TextStyle.FULL, Locale.getDefault())} plan: ${base.weekdayPlan[day.dayOfWeek].summary()}"
         TargetBasis.DAY -> if (dayTarget?.source == TargetSource.AI) "Adjusted for this day by AI" else "Changed for this day"

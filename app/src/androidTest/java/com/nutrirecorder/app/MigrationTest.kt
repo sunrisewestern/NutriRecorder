@@ -50,5 +50,29 @@ class MigrationTest {
         }
     }
 
+    @Test fun migrate4To5KeepsTargetsAndAddsDayStatus() {
+        helper.createDatabase(DB, 4).use { db ->
+            db.execSQL("INSERT INTO targets (effectiveFromDay, kcal, protein, carbs, fat, fiber, source, note, updatedAt, weekdays) VALUES (20000, 2400, 160, 270, 75, 32, 'MANUAL', '', 1, '')")
+        }
+        helper.runMigrationsAndValidate(DB, 5, true).use { db ->
+            db.query("SELECT kcal FROM targets").use { c -> c.moveToFirst(); assertEquals(2400.0, c.getDouble(0), 0.0) }
+            db.execSQL("INSERT INTO day_status (epochDay, status, updatedAt) VALUES (20001, 'LEFT_OUT', 2)")
+            db.query("SELECT status FROM day_status").use { c -> c.moveToFirst(); assertEquals("LEFT_OUT", c.getString(0)) }
+        }
+    }
+
+    @Test fun migrate5To6GivesDayTargetsNoWeeklyShare() {
+        helper.createDatabase(DB, 5).use { db ->
+            db.execSQL("INSERT INTO day_targets (epochDay, kcal, protein, carbs, fat, fiber, source, note, updatedAt) VALUES (20001, 2600, 160, 320, 75, NULL, 'AI', 'long run', 2)")
+        }
+        helper.runMigrationsAndValidate(DB, 6, true).use { db ->
+            db.query("SELECT kcal, weeklyKcal FROM day_targets").use { c ->
+                c.moveToFirst()
+                assertEquals(2600.0, c.getDouble(0), 0.0)
+                assertEquals(0.0, c.getDouble(1), 0.0)
+            }
+        }
+    }
+
     private companion object { const val DB = "migration-test.db" }
 }

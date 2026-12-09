@@ -71,6 +71,12 @@ class ProfileViewModel(app: Application) : AndroidViewModel(app) {
     val targets: StateFlow<List<TargetEntity>> = nutri.repository.observeTargets()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
+    /** The weekly budget switch and the first day of the week. */
+    val weekly: StateFlow<com.nutrirecorder.app.data.WeeklySettings> = nutri.prefs.observeWeekly()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), nutri.prefs.weekly)
+
+    fun setWeekly(s: com.nutrirecorder.app.data.WeeklySettings) { nutri.prefs.weekly = s }
+
     private val _summary = MutableStateFlow<TrainingSummary?>(null)
     val summary: StateFlow<TrainingSummary?> = _summary.asStateFlow()
     private val _loadingSummary = MutableStateFlow(false)
@@ -114,7 +120,7 @@ class ProfileViewModel(app: Application) : AndroidViewModel(app) {
                 val reply = nutri.ai.complete(
                     AiTask.TARGETS,
                     NutritionAi.TARGET_SYSTEM,
-                    NutritionAi.weekdayPrompt(profileText(_profile.value), summary?.toText().orEmpty(), baseText, request),
+                    NutritionAi.weekdayPrompt(profileText(_profile.value), summary?.toText().orEmpty(), baseText, request, weeklyText()),
                 ) { chars -> _weekdayAi.value = AiWeekdayUi.Loading(chars) }
                 AiWeekdayUi.Result(NutritionAi.parseWeekdays(reply.text, base.kcal), reply.providerLabel)
             }.onSuccess { _weekdayAi.value = it }
@@ -124,6 +130,9 @@ class ProfileViewModel(app: Application) : AndroidViewModel(app) {
                 }
         }
     }
+
+    /** The weekly budget and how the last weeks went, for the AI; empty when the budget is off. */
+    private suspend fun weeklyText(): String = runCatching { nutri.repository.weeklyHistory() }.getOrNull().orEmpty()
 
     fun dismissWeekdayAi() { weekdayJob?.cancel(); _weekdayAi.value = AiWeekdayUi.Idle }
 
@@ -235,7 +244,7 @@ class ProfileViewModel(app: Application) : AndroidViewModel(app) {
                 val reply = nutri.ai.complete(
                     AiTask.TARGETS,
                     NutritionAi.TARGET_SYSTEM,
-                    NutritionAi.targetPrompt(profileText(_profile.value), summary?.toText().orEmpty(), calculatorText(calculated.value), request),
+                    NutritionAi.targetPrompt(profileText(_profile.value), summary?.toText().orEmpty(), calculatorText(calculated.value), request, weeklyText()),
                 ) { chars -> _ai.value = AiTargetsUi.Loading(chars) }
                 AiTargetsUi.Result(NutritionAi.parseTargets(reply.text), reply.providerLabel)
             }.onSuccess { _ai.value = it }

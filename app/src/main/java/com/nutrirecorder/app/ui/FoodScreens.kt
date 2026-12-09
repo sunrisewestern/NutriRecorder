@@ -76,7 +76,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -1472,11 +1471,7 @@ fun ThumbnailRow(
 /** A small square crop of a photo in the cache. */
 @Composable
 private fun AttachedPhotoThumb(path: String, modifier: Modifier = Modifier) {
-    val bmp = remember(path) {
-        runCatching { android.graphics.BitmapFactory.decodeFile(path, android.graphics.BitmapFactory.Options().apply { inSampleSize = 4 })?.asImageBitmap() }.getOrNull()
-    }
-    if (bmp != null) Image(bmp, contentDescription = "Attached photo", contentScale = ContentScale.Crop, modifier = modifier.clip(RoundedCornerShape(12.dp)))
-    else Box(modifier.clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.surfaceVariant))
+    CroppedPhoto(path, "Attached photo", modifier.clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.surfaceVariant))
 }
 
 /** The editor's empty frame (top bar on the app background), shown for the moment its data loads. */

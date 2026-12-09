@@ -94,6 +94,7 @@ fun TrendsScreen(vm: DiaryViewModel, onOpenDay: (LocalDate) -> Unit = {}) {
     val dayTargets by vm.dayTargets.collectAsStateWithLifecycle()
     val month by vm.calendarMonth.collectAsStateWithLifecycle()
     val monthTotals by vm.calendarTotals.collectAsStateWithLifecycle()
+    val weekStart by vm.weekStart.collectAsStateWithLifecycle()
     TrendsContent(
         days, totals, targets, LocalDate.now(), vm::setTrendDays,
         dayTargets = dayTargets,
@@ -101,6 +102,7 @@ fun TrendsScreen(vm: DiaryViewModel, onOpenDay: (LocalDate) -> Unit = {}) {
         monthTotals = monthTotals,
         onMonth = vm::shiftCalendarMonth,
         onOpenDay = onOpenDay,
+        weekStart = weekStart,
     )
 }
 
@@ -116,6 +118,7 @@ fun TrendsContent(
     monthTotals: List<DayTotal> = emptyList(),
     onMonth: (Long) -> Unit = {},
     onOpenDay: (LocalDate) -> Unit = {},
+    weekStart: java.time.DayOfWeek = java.time.DayOfWeek.MONDAY,
 ) {
     val options = listOf(7, 30, 90)
     val stats = TrendStats.of(totals, targets, days, dayTargets)
@@ -134,7 +137,7 @@ fun TrendsContent(
             }
         }
         if (month != null) {
-            item { ComplianceCalendar(month, monthTotals, targets, dayTargets, today, onMonth, onOpenDay) }
+            item { ComplianceCalendar(month, monthTotals, targets, dayTargets, today, onMonth, onOpenDay, weekStart) }
         }
         item {
             ChartCard(
@@ -188,9 +191,9 @@ fun ComplianceCalendar(
     today: LocalDate,
     onMonth: (Long) -> Unit,
     onOpenDay: (LocalDate) -> Unit,
+    firstDow: java.time.DayOfWeek = java.time.DayOfWeek.MONDAY,
 ) {
     val byDay = totals.associateBy { it.epochDay }
-    val firstDow = java.time.temporal.WeekFields.of(java.util.Locale.getDefault()).firstDayOfWeek
     val first = month.atDay(1)
     val lead = ((first.dayOfWeek.value - firstDow.value) + 7) % 7
     val cells: List<LocalDate?> = List(lead) { null } + (1..month.lengthOfMonth()).map { month.atDay(it) }
@@ -222,7 +225,7 @@ fun ComplianceCalendar(
                 val dow = firstDow.plus(i.toLong())
                 Text(
                     dow.getDisplayName(java.time.format.TextStyle.NARROW, java.util.Locale.getDefault()),
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f).testTag("cal_head_$i"),
                     textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,

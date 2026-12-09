@@ -5,6 +5,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import java.io.File
 import java.time.LocalDate
 import java.time.ZoneId
@@ -28,6 +31,8 @@ class NutriRepository(
     private val db: NutriDatabase,
     private val zone: () -> ZoneId = { ZoneId.systemDefault() },
     var onDiaryChanged: suspend () -> Unit = {},
+    /** The weekly budget settings, now and as they change. */
+    private val weekly: Flow<WeeklySettings> = flowOf(WeeklySettings()),
 ) {
     private val entries = db.entryDao()
     private val outbox = db.outboxDao()
@@ -35,6 +40,7 @@ class NutriRepository(
     private val meals = db.mealDao()
     private val targets = db.targetDao()
     private val dayTargets = db.dayTargetDao()
+    private val dayStatus = db.dayStatusDao()
 
     // ---- Diary ----
 
@@ -304,11 +310,65 @@ class NutriRepository(
     suspend fun setDayTarget(t: DayTargetEntity) = dayTargets.upsert(t.copy(updatedAt = System.currentTimeMillis()))
     suspend fun clearDayTarget(day: LocalDate) = dayTargets.delete(day.toEpochDay())
 
-    /** The target that applies on [day] (its own, else the plan with the weekday change). */
+    /** The target that applies on [day]: its own, else the plan with the weekday change, plus the weekly budget's change when it's on. */
     suspend fun resolvedTarget(day: LocalDate): ResolvedTarget? {
+        weeklyBudgetFor(day)?.let { return it.target }
         val base = targets.forDay(day.toEpochDay()) ?: return null
         return listOf(base).resolve(day, dayTargets.forDay(day.toEpochDay())?.let { mapOf(it.epochDay to it) }.orEmpty())
     }
+
+    // ---- Weekly budget ----
+
+    fun observeWeeklySettings(): Flow<WeeklySettings> = weekly
+
+    /** The weekly budget for [day] as the diary, targets, marks and settings change; null when it's off or there are no targets. */
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    fun observeWeeklyBudget(day: LocalDate): Flow<WeeklyBudget?> = weekly.flatMapLatest { settings ->
+        if (!settings.enabled) return@flatMapLatest flowOf(null)
+        val start = WeeklyBudget.weekStart(day, settings.weekStart)
+        val end = start.plusDays(6)
+        combine(
+            targets.observeAll(), dayTargets.observeAll(), observeTotals(start, end), dayStatus.observeRange(start.toEpochDay(), end.toEpochDay()),
+        ) { t, dt, totals, marks -> weeklyBudget(day, settings, t, dt, totals, marks) }
+    }
+
+    /** The weekly budget for [day] right now; null when it's off or there are no targets. */
+    suspend fun weeklyBudgetFor(day: LocalDate): WeeklyBudget? {
+        val settings = weekly.first()
+        if (!settings.enabled) return null
+        val start = WeeklyBudget.weekStart(day, settings.weekStart)
+        val end = start.plusDays(6)
+        return weeklyBudget(day, settings, targets.all(), dayTargets.all(), totals(start, end), dayStatus.range(start.toEpochDay(), end.toEpochDay()))
+    }
+
+    /** How the last [weeks] weeks went against the plan, for the AI setting targets; null when the weekly budget is off. */
+    suspend fun weeklyHistory(weeks: Int = 4): String? {
+        val settings = weekly.first()
+        if (!settings.enabled) return null
+        val today = LocalDate.now(zone())
+        val from = WeeklyBudget.weekStart(today, settings.weekStart).minusWeeks(weeks.toLong())
+        val to = from.plusWeeks(weeks.toLong()).minusDays(1)
+        return WeeklyBudget.history(
+            today, settings, targets.all(), dayTargets.all().associateBy { it.epochDay },
+            totals(from, to).associate { it.epochDay to it.kcal },
+            dayStatus.range(from.toEpochDay(), to.toEpochDay()).associate { it.epochDay to it.status },
+            weeks,
+        )
+    }
+
+    /** Marks [day] as counted or left out of the weekly budget; null goes back to automatic. */
+    suspend fun setDayCount(day: LocalDate, status: DayCount?) {
+        if (status == null) dayStatus.delete(day.toEpochDay()) else dayStatus.upsert(DayStatusEntity(day.toEpochDay(), status))
+    }
+
+    private fun weeklyBudget(
+        day: LocalDate, settings: WeeklySettings, t: List<TargetEntity>, dt: List<DayTargetEntity>, totals: List<DayTotal>, marks: List<DayStatusEntity>,
+    ): WeeklyBudget? = WeeklyBudget.compute(
+        day = day, today = LocalDate.now(zone()), settings = settings, targets = t,
+        dayTargets = dt.associateBy { it.epochDay },
+        eaten = totals.associate { it.epochDay to it.kcal },
+        statuses = marks.associate { it.epochDay to it.status },
+    )
 }
 
 /** Thumbnails of library foods and meals by id. */

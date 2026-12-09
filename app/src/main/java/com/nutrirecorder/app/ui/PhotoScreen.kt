@@ -1,6 +1,5 @@
 package com.nutrirecorder.app.ui
 
-import android.graphics.BitmapFactory
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -48,7 +47,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -183,14 +181,8 @@ fun PhotoScreen(vm: PhotoViewModel, day: LocalDate, slot: MealSlot, onClose: () 
 
 @Composable
 fun PhotoPreview(path: String, modifier: Modifier = Modifier, maxHeight: androidx.compose.ui.unit.Dp = 260.dp) {
-    val bmp = remember(path) {
-        runCatching { BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = 2 })?.asImageBitmap() }.getOrNull()
-    }
-    if (bmp != null) {
-        Image(
-            bmp, contentDescription = "Food photo", contentScale = ContentScale.Crop,
-            modifier = modifier.fillMaxWidth().heightIn(max = maxHeight).clip(RoundedCornerShape(16.dp)),
-        )
+    SizedPhoto(path, modifier.fillMaxWidth().heightIn(max = maxHeight).clip(RoundedCornerShape(16.dp))) {
+        Image(it, contentDescription = "Food photo", contentScale = ContentScale.Crop, modifier = Modifier.fillMaxWidth())
     }
 }
 

@@ -105,6 +105,8 @@ data class TodayState(
     val burned: Double?,
     /** Why the day's target differs from the base ("Sunday plan: +600 kcal", "Adjusted by AI"). */
     val targetNote: String? = null,
+    /** The weekly budget for this day, when it's on. */
+    val weekly: com.nutrirecorder.app.data.WeeklyBudget? = null,
 ) {
     val total: Nutrients get() = Nutrients.sum(entries.map { it.nutrients })
 }
@@ -132,7 +134,11 @@ private fun TodayScreenBody(vm: DiaryViewModel, onAdd: (MealSlot, AddMode) -> Un
     val dayAi by vm.dayAi.collectAsStateWithLifecycle()
     LaunchedEffect(Unit) { vm.refreshBurned() }
     val resolved = targets.resolve(day, dayTargets)
+    // Only once it is for the shown day (the flow restarts when the day changes).
+    val weekly = vm.weekly.collectAsStateWithLifecycle().value?.takeIf { it.day == day }
+    val shown = weekly?.target ?: resolved
     var adjusting by remember { mutableStateOf(false) }
+    var showWeek by remember { mutableStateOf(false) }
 
     var addFor by remember { mutableStateOf<MealSlot?>(null) }
     var quickFor by remember { mutableStateOf<MealSlot?>(null) }
@@ -145,7 +151,10 @@ private fun TodayScreenBody(vm: DiaryViewModel, onAdd: (MealSlot, AddMode) -> Un
     BackHandler(enabled = selection.isNotEmpty()) { vm.clearSelection() }
 
     TodayContent(
-        state = TodayState(day, LocalDate.now(), entries, resolved?.asEntity(), burned, resolved?.label(day)),
+        state = TodayState(
+            day, LocalDate.now(), entries, shown?.asEntity(), burned,
+            if (weekly != null) shown?.planLabel(day) else resolved?.label(day), weekly,
+        ),
         onShiftDay = vm::shiftDay,
         onPickDay = vm::setDay,
         onAdd = { addFor = it },
@@ -165,11 +174,16 @@ private fun TodayScreenBody(vm: DiaryViewModel, onAdd: (MealSlot, AddMode) -> Un
         onSelectSlot = { slot -> vm.select(entries.filter { it.slot == slot }.map { it.id }) },
         onCopyFromDay = { copyFromFor = it },
         onAdjustTarget = if (resolved != null) ({ adjusting = true }) else null,
+        onWeekly = { showWeek = true },
     )
+    if (showWeek && weekly != null) {
+        WeekBudgetDialog(weekly, LocalDate.now(), onSetCount = vm::setDayCount, onDismiss = { showWeek = false })
+    }
     if (adjusting && resolved != null) {
         DayTargetDialog(
             day = day,
-            current = resolved,
+            current = shown ?: resolved,
+            weeklyPlan = weekly?.weeklyPlan,
             ai = dayAi,
             onAskAi = vm::askDayAi,
             onSet = { k, p, c, f, fib, src, note -> vm.setDayTarget(k, p, c, f, fib, src, note); adjusting = false },
@@ -245,6 +259,7 @@ fun TodayContent(
     onSelectSlot: (MealSlot) -> Unit = {},
     onCopyFromDay: (MealSlot) -> Unit = {},
     onAdjustTarget: (() -> Unit)? = null,
+    onWeekly: () -> Unit = {},
 ) {
     var picking by remember { mutableStateOf(false) }
     val selecting = selection.isNotEmpty()
@@ -265,7 +280,7 @@ fun TodayContent(
                 IconButton(onClick = { onShiftDay(1) }) { Icon(Icons.Filled.KeyboardArrowRight, "Next day") }
             }
         }
-        item { SummaryCard(state, onAdjustTarget) }
+        item { SummaryCard(state, onAdjustTarget, onWeekly) }
         MealSlot.entries.forEach { slot ->
             val list = state.entries.filter { it.slot == slot }
             item(key = "slot_${slot.name}") {
@@ -310,7 +325,7 @@ fun dayTitle(day: LocalDate, today: LocalDate): String = when (day) {
 }
 
 @Composable
-private fun SummaryCard(state: TodayState, onAdjust: (() -> Unit)?) {
+private fun SummaryCard(state: TodayState, onAdjust: (() -> Unit)?, onWeekly: () -> Unit = {}) {
     val t = state.target
     val total = state.total
     SectionCard(
@@ -318,6 +333,7 @@ private fun SummaryCard(state: TodayState, onAdjust: (() -> Unit)?) {
         subtitle = if (t == null) "Set targets in Profile to track progress" else state.targetNote,
         trailing = onAdjust?.let { { TextButton(onClick = it, modifier = Modifier.testTag("adjust_day_target")) { Text("Adjust") } } },
     ) {
+        state.weekly?.let { WeeklyNoteRow(it, onWeekly) }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
             CalorieRing(total.kcal, t?.kcal, macros = total)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -409,13 +425,7 @@ private fun EntryRow(e: LogEntryEntity, selecting: Boolean, selected: Boolean, o
 
 @Composable
 fun PhotoThumb(path: String, modifier: Modifier = Modifier) {
-    val bmp = remember(path) {
-        runCatching {
-            val opts = BitmapFactory.Options().apply { inSampleSize = 8 }
-            BitmapFactory.decodeFile(path, opts)?.asImageBitmap()
-        }.getOrNull()
-    }
-    if (bmp != null) Image(bmp, contentDescription = "Food photo", contentScale = ContentScale.Crop, modifier = modifier.clip(RoundedCornerShape(8.dp)))
+    CroppedPhoto(path, "Food photo", modifier.clip(RoundedCornerShape(8.dp)))
 }
 
 /** Photo file [path] in a pop-up, larger and uncropped. A tap on it, outside it, or back closes it. */
@@ -771,8 +781,10 @@ fun DayTargetDialog(
     onSet: (Double, Double, Double, Double, Double?, com.nutrirecorder.app.data.TargetSource, String) -> Unit,
     onBackToPlan: () -> Unit,
     onDismiss: () -> Unit,
+    /** The plan to start from and compare with; the weekday plan when null (with the weekly budget: plus the week's share). */
+    weeklyPlan: com.nutrirecorder.app.data.ResolvedTarget? = null,
 ) {
-    val planned = current.planned(day)
+    val planned = weeklyPlan ?: current.planned(day)
     var note by rememberSaveable { mutableStateOf("") }
     var manual by remember { mutableStateOf(false) }
     var kcal by remember { mutableStateOf(current.kcal.toField0()) }
@@ -812,7 +824,11 @@ fun DayTargetDialog(
                         if (s.capped) Text("Limited to a minor change (±${(com.nutrirecorder.app.ai.NutritionAi.MAX_DAILY_CHANGE * 100).toInt()} % calories).", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary)
                     }
                     else -> {
-                        Text("Let your AI fine-tune this day for its training and plans. It sees the plan, what you've eaten, your recent training and the next day's plan.", style = MaterialTheme.typography.bodySmall)
+                        Text(
+                            "Let your AI fine-tune this day for its training and plans. It sees the plan, what you've eaten, your recent training and the next day's plan" +
+                                if (weeklyPlan != null) ", and how this week stands against its budget." else ".",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
                         OutlinedTextField(note, { note = it }, placeholder = { Text("e.g. ran 28 km this morning, or rest day") }, modifier = Modifier.fillMaxWidth().testTag("day_ai_note"))
                         if (ai is DayAiUi.Error) Text(ai.message, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("day_ai_error"))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
