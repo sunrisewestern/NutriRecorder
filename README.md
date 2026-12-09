@@ -11,7 +11,8 @@ An Android app (Kotlin, Jetpack Compose) for recording what you eat every day: c
 - Long-press an entry to select several (or "Select items" in a meal's menu), then copy or move them to any day and meal, save them as a meal, or delete them.
 - "Copy from another day…" in a meal's menu: browse any day and tick what to copy in (starts on the day before, same meal ticked). "Copy to today" copies a whole meal from a past day.
 - Deleting, moving and copying show an Undo button for a few seconds; an undone delete goes back to Health Connect too.
-- Trends: 7 / 30 / 90-day calories and protein, averages per logged day, days within ±10 % of target, and a month calendar coloured on target / under / over (each day against its own target, a dot when protein was met); tap a day to open it.
+- Trends: 7 / 30 / 90-day calories and protein, averages per logged day, days within ±10 % of target, and a month calendar coloured on target / under / over (each day against its own target, a dot when protein was met; the first day of the week is a setting); tap a day to open it.
+- Weight on Trends: weigh-ins, body fat and muscle from Health Connect and Samsung Health against your intake, with a trend line and a plan check (measured weekly change against your goal, estimated maintenance, and the intake that would meet the goal).
 - The calorie ring can use the theme colours or be split by macro: protein, carbs and fat each take their share of the eaten calories (Settings → Appearance → Calorie ring).
 
 **Home-screen widgets**
@@ -42,6 +43,7 @@ An Android app (Kotlin, Jetpack Compose) for recording what you eat every day: c
 - Targets keep their history, so past days are judged against the targets that applied then.
 - Weekday plan (Profile → Daily targets): add or take off calories and macros on chosen weekdays (e.g. Sunday long run +600 kcal, mostly carbs), by hand or suggested by your AI from your training. Stored as differences, so it carries over when the base targets change.
 - One day's targets (Today → Summary → Adjust): let your AI fine-tune the shown day for its training and the next day's plan (a minor change, capped at ±20 % calories), or type your own; "Back to plan" undoes it.
+- Weekly budget (Profile, off by default): what earlier days left under or ran over is spread over the rest of the week (at most ±300 kcal or 15 % a day, protein unchanged), so the week lands on the sum of its daily plans. Days count once they look fully logged, or you mark them counted or left out. A day you or the AI change keeps following the week, and the days left give the change back.
 - Weight, height and body fat can be filled in from Health Connect or Samsung Health.
 
 **Training sources** (Profile → Training sources)
