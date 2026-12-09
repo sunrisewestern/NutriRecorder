@@ -134,6 +134,17 @@ class ProfileViewModel(app: Application) : AndroidViewModel(app) {
     /** The weekly budget and how the last weeks went, for the AI; empty when the budget is off. */
     private suspend fun weeklyText(): String = runCatching { nutri.repository.weeklyHistory() }.getOrNull().orEmpty()
 
+    /** Weekly intake against weigh-ins and body composition (read fresh from the health apps); empty without weigh-ins. */
+    private suspend fun bodyText(): String = try {
+        try { nutri.bodySync.run(force = false) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) {}
+        val p = _profile.value
+        nutri.repository.bodyHistory(com.nutrirecorder.app.data.BodyTrend.plannedKgPerWeek(p.goal, p.rateKgPerWeek)).orEmpty()
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        ""
+    }
+
     fun dismissWeekdayAi() { weekdayJob?.cancel(); _weekdayAi.value = AiWeekdayUi.Idle }
 
     fun currentTarget(): TargetEntity? = targets.value.targetFor(LocalDate.now().toEpochDay())
@@ -244,7 +255,7 @@ class ProfileViewModel(app: Application) : AndroidViewModel(app) {
                 val reply = nutri.ai.complete(
                     AiTask.TARGETS,
                     NutritionAi.TARGET_SYSTEM,
-                    NutritionAi.targetPrompt(profileText(_profile.value), summary?.toText().orEmpty(), calculatorText(calculated.value), request, weeklyText()),
+                    NutritionAi.targetPrompt(profileText(_profile.value), summary?.toText().orEmpty(), calculatorText(calculated.value), request, weeklyText(), bodyText()),
                 ) { chars -> _ai.value = AiTargetsUi.Loading(chars) }
                 AiTargetsUi.Result(NutritionAi.parseTargets(reply.text), reply.providerLabel)
             }.onSuccess { _ai.value = it }

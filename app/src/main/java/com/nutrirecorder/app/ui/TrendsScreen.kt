@@ -95,6 +95,11 @@ fun TrendsScreen(vm: DiaryViewModel, onOpenDay: (LocalDate) -> Unit = {}) {
     val month by vm.calendarMonth.collectAsStateWithLifecycle()
     val monthTotals by vm.calendarTotals.collectAsStateWithLifecycle()
     val weekStart by vm.weekStart.collectAsStateWithLifecycle()
+    val body by vm.bodyWindow.collectAsStateWithLifecycle()
+    val checkTotals by vm.checkTotals.collectAsStateWithLifecycle()
+    val bodySync by vm.bodySync.collectAsStateWithLifecycle()
+    // Reads new weigh-ins when Trends opens (at most every few minutes).
+    androidx.compose.runtime.LaunchedEffect(Unit) { vm.syncBody(force = false) }
     TrendsContent(
         days, totals, targets, LocalDate.now(), vm::setTrendDays,
         dayTargets = dayTargets,
@@ -103,6 +108,12 @@ fun TrendsScreen(vm: DiaryViewModel, onOpenDay: (LocalDate) -> Unit = {}) {
         onMonth = vm::shiftCalendarMonth,
         onOpenDay = onOpenDay,
         weekStart = weekStart,
+        body = body,
+        checkTotals = checkTotals,
+        plannedKgPerWeek = bodySync.plannedKgPerWeek,
+        bodyNote = bodySync.note,
+        bodySyncing = bodySync.running,
+        onSyncBody = { vm.syncBody(force = true) },
     )
 }
 
@@ -119,6 +130,14 @@ fun TrendsContent(
     onMonth: (Long) -> Unit = {},
     onOpenDay: (LocalDate) -> Unit = {},
     weekStart: java.time.DayOfWeek = java.time.DayOfWeek.MONDAY,
+    /** Weigh-ins for the last [BODY_WINDOW_DAYS] days; null hides the weight card. */
+    body: List<com.nutrirecorder.app.data.BodyMeasurementEntity>? = null,
+    /** Diary totals for the same window (the plan check looks back at least [MIN_CHECK_DAYS] days). */
+    checkTotals: List<DayTotal> = emptyList(),
+    plannedKgPerWeek: Double? = null,
+    bodyNote: String? = null,
+    bodySyncing: Boolean = false,
+    onSyncBody: () -> Unit = {},
 ) {
     val options = listOf(7, 30, 90)
     val stats = TrendStats.of(totals, targets, days, dayTargets)
@@ -134,6 +153,23 @@ fun TrendsContent(
                 StatTile("avg kcal", if (stats.logged == 0) "–" else stats.avgKcal.roundToInt().toString(), Modifier.weight(1f).testTag("avg_kcal"))
                 StatTile("days logged", "${stats.logged}/${stats.days}", Modifier.weight(1f).testTag("days_logged"))
                 StatTile("on target ±10%", if (stats.withTarget == 0) "–" else "${stats.onTarget}/${stats.withTarget}", Modifier.weight(1f))
+            }
+        }
+        if (body != null) {
+            item {
+                val bodyDays = com.nutrirecorder.app.data.BodyTrend.daily(body)
+                val checkFrom = today.minusDays(maxOf(days, MIN_CHECK_DAYS) - 1L)
+                val check = com.nutrirecorder.app.data.BodyTrend.check(bodyDays, checkTotals, targets, dayTargets, checkFrom, today, plannedKgPerWeek)
+                BodyTrendCard(
+                    range = range,
+                    kcalByDay = totals.filter { it.entries > 0 }.associate { it.epochDay to it.kcal },
+                    body = bodyDays,
+                    targetByDay = range.mapNotNull { d -> targets.resolve(d, dayTargets)?.kcal?.takeIf { it > 0 }?.let { d.toEpochDay() to it } }.toMap(),
+                    check = check,
+                    note = bodyNote,
+                    syncing = bodySyncing,
+                    onSync = onSyncBody,
+                )
             }
         }
         if (month != null) {
@@ -173,6 +209,11 @@ fun TrendsContent(
         }
     }
 }
+
+/** Days of weigh-ins and diary totals kept for the weight card. */
+const val BODY_WINDOW_DAYS = 90
+/** The plan check looks back at least this far, even in the 7-day view. */
+const val MIN_CHECK_DAYS = 28
 
 private val OnColor = androidx.compose.ui.graphics.Color(0xFF34C759)
 private val UnderColor = androidx.compose.ui.graphics.Color(0xFFFFB648)

@@ -431,7 +431,7 @@ object NutritionAi {
     """.trimIndent()
 
     fun targetPrompt(
-        profileText: String, trainingText: String, calculatorText: String, request: String, weeklyText: String = "",
+        profileText: String, trainingText: String, calculatorText: String, request: String, weeklyText: String = "", bodyText: String = "",
     ): String = buildString {
         appendLine("## My profile")
         appendLine(profileText)
@@ -448,6 +448,19 @@ object NutritionAi {
             appendLine(
                 "Set the daily targets for an average day: the app balances the days within each week. If my logged " +
                     "weeks show a steady gap from the plan, say whether it is a target that's hard to keep or one to change.",
+            )
+        }
+        if (bodyText.isNotBlank()) {
+            appendLine()
+            appendLine("## My weight and body composition against what I ate (smart scale, via Health Connect / Samsung Health)")
+            appendLine(bodyText.trim())
+            appendLine(
+                "Use this to judge how my current targets worked and adjust them. When the weigh-ins span two weeks or more " +
+                    "and most days are logged, trust the maintenance measured from intake and weight trend over the formula " +
+                    "estimate (about 7700 kcal per kg; diaries usually miss some food, so it may read low). Day-to-day weight " +
+                    "swings of 1–2 kg are water and glycogen: judge the trend. If I ate well above or below target, say the " +
+                    "plan wasn't followed rather than that it failed. Use body fat and muscle changes to check that a loss " +
+                    "is mostly fat (enough protein, not too fast) or that a gain is mostly muscle.",
             )
         }
         if (request.isNotBlank()) {

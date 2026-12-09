@@ -41,6 +41,24 @@ class NutriRepository(
     private val targets = db.targetDao()
     private val dayTargets = db.dayTargetDao()
     private val dayStatus = db.dayStatusDao()
+    private val body = db.bodyDao()
+
+    // ---- Body measurements (copied from Health Connect / Samsung Health by BodySync) ----
+
+    fun observeBody(from: LocalDate, to: LocalDate): Flow<List<BodyMeasurementEntity>> = body.observeRange(from.toEpochDay(), to.toEpochDay())
+    suspend fun body(from: LocalDate, to: LocalDate): List<BodyMeasurementEntity> = body.range(from.toEpochDay(), to.toEpochDay())
+    suspend fun replaceBody(idPrefix: String, since: Long, until: Long, readings: List<BodyMeasurementEntity>) = body.replace(idPrefix, since, until, readings)
+    suspend fun clearBody(source: BodySource) = body.clear(source)
+
+    /** Weekly intake against weight and body composition for the AI, or null without weigh-ins. */
+    suspend fun bodyHistory(plannedKgPerWeek: Double?, weeks: Int = 8): String? {
+        val today = LocalDate.now(zone())
+        val from = today.minusWeeks(weeks.toLong())
+        return BodyTrend.describe(
+            BodyTrend.daily(body(from, today)), totals(from, today), targets.all(), dayTargets.all().associateBy { it.epochDay },
+            today, plannedKgPerWeek, weeks,
+        )
+    }
 
     // ---- Diary ----
 

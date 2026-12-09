@@ -12,6 +12,7 @@ import androidx.health.connect.client.records.BodyFatRecord
 import androidx.health.connect.client.records.DistanceRecord
 import androidx.health.connect.client.records.ExerciseSessionRecord
 import androidx.health.connect.client.records.HeightRecord
+import androidx.health.connect.client.records.LeanBodyMassRecord
 import androidx.health.connect.client.records.MealType
 import androidx.health.connect.client.records.NutritionRecord
 import androidx.health.connect.client.records.Record
@@ -23,12 +24,15 @@ import androidx.health.connect.client.request.ReadRecordsRequest
 import androidx.health.connect.client.time.TimeRangeFilter
 import androidx.health.connect.client.units.Energy
 import androidx.health.connect.client.units.Mass
+import com.nutrirecorder.app.data.BodyMeasurementEntity
+import com.nutrirecorder.app.data.BodySource
 import com.nutrirecorder.app.data.LogEntryEntity
 import com.nutrirecorder.app.data.MealSlot
 import com.nutrirecorder.app.training.TrainingKind
 import com.nutrirecorder.app.training.TrainingSession
 import java.time.Duration
 import java.time.Instant
+import java.time.ZoneId
 import java.time.ZoneOffset
 import kotlin.reflect.KClass
 
@@ -144,14 +148,43 @@ class HealthConnectManager(context: Context) {
         )
     }
 
-    private suspend fun <T : Record> readAll(type: KClass<T>, range: TimeRangeFilter): List<T> {
+    /**
+     * Weight, body fat and lean mass in [since, until), newest first, by id prefix ("hc:w:", "hc:f:",
+     * "hc:l:"). Only the types that may be read are in the map, so the stored copy of the others is kept.
+     */
+    suspend fun readBody(since: Instant, until: Instant, granted: Set<String>): Map<String, List<BodyMeasurementEntity>> {
+        val range = TimeRangeFilter.between(since, until)
+        suspend fun <T : Record> read(prefix: String, type: KClass<T>, time: (T) -> Instant, offset: (T) -> ZoneOffset?, fill: (BodyMeasurementEntity, T) -> BodyMeasurementEntity?): Pair<String, List<BodyMeasurementEntity>>? {
+            if (HealthPermission.getReadPermission(type) !in granted) return null
+            return prefix to readAll(type, range, limit = 5000, ascending = false).mapNotNull { r ->
+                val t = time(r)
+                fill(
+                    BodyMeasurementEntity(
+                        id = prefix + r.metadata.id,
+                        source = BodySource.HEALTH_CONNECT,
+                        measuredAt = t.toEpochMilli(),
+                        epochDay = t.atZone(offset(r) ?: ZoneId.systemDefault()).toLocalDate().toEpochDay(),
+                    ),
+                    r,
+                )
+            }
+        }
+        fun ok(v: Double) = v.takeIf { it > 0 && it.isFinite() }
+        return listOfNotNull(
+            read("hc:w:", WeightRecord::class, { it.time }, { it.zoneOffset }) { e, r -> ok(r.weight.inKilograms)?.let { e.copy(weightKg = it) } },
+            read("hc:f:", BodyFatRecord::class, { it.time }, { it.zoneOffset }) { e, r -> ok(r.percentage.value)?.let { e.copy(bodyFatPct = it) } },
+            read("hc:l:", LeanBodyMassRecord::class, { it.time }, { it.zoneOffset }) { e, r -> ok(r.mass.inKilograms)?.let { e.copy(leanKg = it) } },
+        ).toMap()
+    }
+
+    private suspend fun <T : Record> readAll(type: KClass<T>, range: TimeRangeFilter, limit: Int = 2000, ascending: Boolean = true): List<T> {
         val out = mutableListOf<T>()
         var token: String? = null
         do {
-            val resp = client.readRecords(ReadRecordsRequest(type, range, pageToken = token))
+            val resp = client.readRecords(ReadRecordsRequest(type, range, ascendingOrder = ascending, pageToken = token))
             out += resp.records
             token = resp.pageToken
-        } while (!token.isNullOrEmpty() && out.size < 2000)
+        } while (!token.isNullOrEmpty() && out.size < limit)
         return out
     }
 
@@ -170,6 +203,7 @@ class HealthConnectManager(context: Context) {
             HealthPermission.getReadPermission(WeightRecord::class),
             HealthPermission.getReadPermission(HeightRecord::class),
             HealthPermission.getReadPermission(BodyFatRecord::class),
+            HealthPermission.getReadPermission(LeanBodyMassRecord::class),
         )
 
         // Health Connect rejects records outside its limits; keep values inside them.

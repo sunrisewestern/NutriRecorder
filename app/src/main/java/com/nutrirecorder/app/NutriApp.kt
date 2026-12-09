@@ -45,6 +45,8 @@ class NutriApp : Application() {
     val healthConnect by lazy { HealthConnectManager(this) }
     val samsung by lazy { SamsungHealthSource(this) }
     val training by lazy { TrainingRepository(healthConnect, samsung, prefs) }
+    /** Weight and body composition from the health apps; reads go to whichever database is current. */
+    val bodySync by lazy { com.nutrirecorder.app.health.BodySync({ repository }, healthConnect, samsung, prefs) }
     val ai: AiService get() = AiService(this, database.providerDao())
     val openFoodFacts by lazy { OpenFoodFactsClient() }
     val usda by lazy { UsdaClient({ prefs.usdaApiKey }) }

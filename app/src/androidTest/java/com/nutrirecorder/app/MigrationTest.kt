@@ -74,5 +74,16 @@ class MigrationTest {
         }
     }
 
+    @Test fun migrate6To7KeepsTheDiaryAndAddsBodyMeasurements() {
+        helper.createDatabase(DB, 6).use { db ->
+            db.execSQL("INSERT INTO targets (effectiveFromDay, kcal, protein, carbs, fat, fiber, source, note, updatedAt, weekdays) VALUES (20000, 2400, 160, 270, 75, 32, 'MANUAL', '', 1, '')")
+        }
+        helper.runMigrationsAndValidate(DB, 7, true).use { db ->
+            db.query("SELECT kcal FROM targets").use { c -> c.moveToFirst(); assertEquals(2400.0, c.getDouble(0), 0.0) }
+            db.execSQL("INSERT INTO body_measurements (id, source, measuredAt, epochDay, weightKg, bodyFatPct, muscleKg, leanKg) VALUES ('sh:1', 'SAMSUNG', 1, 20001, 80.5, 19.5, 35.1, NULL)")
+            db.query("SELECT weightKg FROM body_measurements WHERE epochDay = 20001").use { c -> c.moveToFirst(); assertEquals(80.5, c.getDouble(0), 0.0) }
+        }
+    }
+
     private companion object { const val DB = "migration-test.db" }
 }

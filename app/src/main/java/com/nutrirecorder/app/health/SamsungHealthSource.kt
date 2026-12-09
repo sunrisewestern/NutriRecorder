@@ -2,6 +2,8 @@ package com.nutrirecorder.app.health
 
 import android.app.Activity
 import android.content.Context
+import com.nutrirecorder.app.data.BodyMeasurementEntity
+import com.nutrirecorder.app.data.BodySource
 import com.nutrirecorder.app.training.TrainingKind
 import com.nutrirecorder.app.training.TrainingSession
 import com.samsung.android.sdk.health.data.HealthDataService
@@ -15,6 +17,7 @@ import com.samsung.android.sdk.health.data.request.InstantTimeFilter
 import com.samsung.android.sdk.health.data.request.Ordering
 import java.time.Duration
 import java.time.Instant
+import java.time.ZoneId
 
 /**
  * Reads workouts and body measurements from Samsung Health through the Samsung Health Data SDK
@@ -73,6 +76,37 @@ class SamsungHealthSource(context: Context) {
         return out
     }
 
+    /** Body-composition readings in [since, until), newest first (ids "sh:…"); null without permission (the stored copy is kept). */
+    suspend fun readBody(since: Instant, until: Instant): List<BodyMeasurementEntity>? {
+        if (Permission.of(DataTypes.BODY_COMPOSITION, AccessType.READ) !in granted()) return null
+        val out = mutableListOf<BodyMeasurementEntity>()
+        var token: String? = null
+        do {
+            val builder = DataTypes.BODY_COMPOSITION.readDataRequestBuilder
+                .setInstantTimeFilter(InstantTimeFilter.of(since, until))
+                .setOrdering(Ordering.DESC)
+                .setPageSize(BODY_PAGE_SIZE)
+            token?.let { builder.setPageToken(it) }
+            val response = store.readData(builder.build())
+            response.dataList.forEach { p ->
+                fun v(f: com.samsung.android.sdk.health.data.data.Field<Float>) = p.getValue(f)?.toDouble()?.takeIf { it > 0 && it.isFinite() }
+                val reading = BodyMeasurementEntity(
+                    id = "sh:${p.uid}",
+                    source = BodySource.SAMSUNG,
+                    measuredAt = p.startTime.toEpochMilli(),
+                    epochDay = p.startTime.atZone(p.zoneOffset ?: ZoneId.systemDefault()).toLocalDate().toEpochDay(),
+                    weightKg = v(DataType.BodyCompositionType.WEIGHT),
+                    bodyFatPct = v(DataType.BodyCompositionType.BODY_FAT),
+                    muscleKg = v(DataType.BodyCompositionType.SKELETAL_MUSCLE_MASS),
+                    leanKg = v(DataType.BodyCompositionType.FAT_FREE_MASS),
+                )
+                if (reading.weightKg != null || reading.bodyFatPct != null || reading.muscleKg != null || reading.leanKg != null) out += reading
+            }
+            token = response.pageToken
+        } while (!token.isNullOrEmpty() && out.size < 5000)
+        return out
+    }
+
     suspend fun latestBody(): BodyReading {
         val g = granted()
         var weight: Double? = null
@@ -103,6 +137,7 @@ class SamsungHealthSource(context: Context) {
     companion object {
         const val PACKAGE = "com.sec.android.app.shealth"
         private const val PAGE_SIZE = 5
+        private const val BODY_PAGE_SIZE = 100
 
         /** Samsung's PredefinedExerciseType names, e.g. RUNNING, TREADMILL, WEIGHT_MACHINE, CYCLING. */
         fun kindOf(name: String): TrainingKind {

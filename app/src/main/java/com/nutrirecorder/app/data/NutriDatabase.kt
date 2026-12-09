@@ -195,15 +195,17 @@ interface BackupDao {
     entities = [
         LogEntryEntity::class, HcPendingDelete::class, FoodEntity::class, MealEntity::class,
         MealItemEntity::class, TargetEntity::class, AiProviderEntity::class, DayTargetEntity::class,
-        DayStatusEntity::class,
+        DayStatusEntity::class, BodyMeasurementEntity::class,
     ],
-    version = 6,
+    version = 7,
     exportSchema = true,
     // 2: weekday plans on targets, per-day targets. 3: food and meal thumbnails. 4: when a food was last edited.
     // 5: days counted in or left out of the weekly budget. 6: the weekly share in a day's own target.
+    // 7: weight and body composition read from Health Connect / Samsung Health.
     autoMigrations = [
         androidx.room.AutoMigration(from = 1, to = 2), androidx.room.AutoMigration(from = 2, to = 3), androidx.room.AutoMigration(from = 3, to = 4),
         androidx.room.AutoMigration(from = 4, to = 5), androidx.room.AutoMigration(from = 5, to = 6),
+        androidx.room.AutoMigration(from = 6, to = 7),
     ],
 )
 abstract class NutriDatabase : RoomDatabase() {
@@ -216,6 +218,7 @@ abstract class NutriDatabase : RoomDatabase() {
     abstract fun backupDao(): BackupDao
     abstract fun dayTargetDao(): DayTargetDao
     abstract fun dayStatusDao(): DayStatusDao
+    abstract fun bodyDao(): BodyDao
 
     companion object {
         fun create(context: Context): NutriDatabase =

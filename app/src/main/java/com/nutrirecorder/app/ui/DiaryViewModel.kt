@@ -114,6 +114,51 @@ class DiaryViewModel(app: Application) : AndroidViewModel(app) {
         repo.observeTotals(today.minusDays(n - 1L), today)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
+    /** The last day of the weight card's window, moved on each time Trends opens (the app can stay open past midnight). */
+    private val _bodyToday = MutableStateFlow(LocalDate.now())
+
+    /** Weigh-ins and diary totals for the Trends weight card (the last [BODY_WINDOW_DAYS] days). */
+    val bodyWindow: StateFlow<List<com.nutrirecorder.app.data.BodyMeasurementEntity>> = _bodyToday
+        .flatMapLatest { t -> repo.observeBody(t.minusDays(BODY_WINDOW_DAYS - 1L), t) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    val checkTotals: StateFlow<List<DayTotal>> = _bodyToday
+        .flatMapLatest { t -> repo.observeTotals(t.minusDays(BODY_WINDOW_DAYS - 1L), t) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    /** State of reading weight from the health apps, and the profile's planned weekly change. */
+    data class BodySyncUi(val running: Boolean = false, val note: String? = null, val plannedKgPerWeek: Double? = null)
+    private val _bodySync = MutableStateFlow(BodySyncUi())
+    val bodySync: StateFlow<BodySyncUi> = _bodySync.asStateFlow()
+    private var bodyJob: kotlinx.coroutines.Job? = null
+
+    /** Reads new weigh-ins (at most every few minutes unless [force]) and refreshes the window and the goal. */
+    fun syncBody(force: Boolean) {
+        _bodyToday.value = LocalDate.now()
+        if (bodyJob?.isActive == true) return
+        bodyJob = viewModelScope.launch {
+            val profile = nutri.profileStore.load()
+            val planned = com.nutrirecorder.app.data.BodyTrend.plannedKgPerWeek(profile.goal, profile.rateKgPerWeek)
+            _bodySync.value = _bodySync.value.copy(running = true, plannedKgPerWeek = planned)
+            val note = try {
+                val result = nutri.bodySync.run(force)
+                when {
+                    !nutri.prefs.useHealthConnect && !nutri.prefs.useSamsung -> "Switch on Health Connect or Samsung Health in Profile to see your weight here."
+                    result == null -> _bodySync.value.note
+                    result.problems.isNotEmpty() -> result.problems.joinToString("\n")
+                    result.total == 0 -> "No weigh-ins found in Health Connect or Samsung Health."
+                    else -> null
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                "Couldn't read weight: ${e.message ?: e.javaClass.simpleName}"
+            } finally {
+                _bodySync.value = _bodySync.value.copy(running = false)
+            }
+            _bodySync.value = BodySyncUi(running = false, note = note, plannedKgPerWeek = planned)
+        }
+    }
+
     private val _messages = MutableSharedFlow<DiaryMessage>(extraBufferCapacity = 4)
     val messages: SharedFlow<DiaryMessage> = _messages
     private fun say(text: String) = _messages.tryEmit(DiaryMessage(text))
