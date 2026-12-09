@@ -10,6 +10,7 @@ import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextReplacement
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -17,7 +18,9 @@ import com.nutrirecorder.app.data.MealSlot
 import com.nutrirecorder.app.data.NewEntry
 import com.nutrirecorder.app.data.NutriDatabase
 import com.nutrirecorder.app.data.Nutrients
+import com.nutrirecorder.app.data.DayTargetEntity
 import com.nutrirecorder.app.data.TargetEntity
+import com.nutrirecorder.app.data.TargetSource
 import com.nutrirecorder.app.data.WeeklySettings
 import com.nutrirecorder.app.widget.WidgetDay
 import kotlinx.coroutines.runBlocking
@@ -97,6 +100,30 @@ class WeeklyBudgetTest {
         rule.onNodeWithTag("adjust_day_target").performClick()
         rule.onNodeWithTag("day_plan").assertTextContains("2090", substring = true)
         rule.onNodeWithTag("day_plan").assertTextContains("360 under so far this week", substring = true)
+    }
+
+    @Test fun anAiChangeForTodayFollowsTheWeekAndIsGivenBack() {
+        // The AI set today to 2,290 from 2,090 (plan + the week's 90): +200 for the day, of which the 4 days left give back 50 each.
+        runBlocking {
+            app.repository.setDayTarget(DayTargetEntity(today.toEpochDay(), 2290.0, 150.0, 260.0, 70.0, source = TargetSource.AI, weeklyKcal = 90.0))
+        }
+        rule.waitUntilAtLeastOneExists(hasText("+40 kcal: 360 under so far this week, this day's +200 kcal spread over the week"), 5_000)
+        rule.onNodeWithTag("kcal_target").assertTextEquals("of 2240")
+        assertEquals(2240.0, runBlocking { WidgetDay.load(app, today).target!!.kcal }, 0.01)
+
+        rule.onNodeWithTag("weekly_note").performClick()
+        rule.onNodeWithTag("week_budget").assertTextContains("14,000 kcal budget", substring = true)
+        rule.onNodeWithTag("week_day_${today.dayOfWeek.name.lowercase()}_detail").assertTextEquals("Target 2,240 kcal · changed +200")
+        rule.onNode(hasText("Changed for this day") and hasAnyAncestor(hasTestTag("week_breakdown"))).assertExists()
+        rule.onNodeWithTag("week_close").performClick()
+
+        // Typing a day of its own shows what the week leaves of it.
+        rule.onNodeWithTag("adjust_day_target").performClick()
+        rule.onNodeWithTag("day_plan").assertTextContains("2090", substring = true)
+        rule.onNodeWithTag("day_manual").performClick()
+        rule.onNodeWithTag("day_kcal").performTextReplacement("2490")
+        // +400: (360 − 400) / 4 = −10, so 2,490 − 90 − 10.
+        rule.onNodeWithTag("day_weekly_outcome").assertTextContains("2390 kcal for this day", substring = true)
     }
 
     @Test fun profileSwitchesItOffAndSetsTheFirstDay() {

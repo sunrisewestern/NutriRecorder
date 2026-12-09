@@ -241,7 +241,10 @@ data class DayTargetEntity(
     /** Why (the AI's reason or your note). */
     val note: String = "",
     val updatedAt: Long = System.currentTimeMillis(),
-    /** The weekly budget's share already in these numbers when they were set (kcal; 0 without it). */
+    /**
+     * The weekly budget's share already in these numbers when they were set (kcal; 0 without it).
+     * With the budget on, the day takes the week's current share in its place, so it follows the week.
+     */
     @androidx.room.ColumnInfo(defaultValue = "0")
     val weeklyKcal: Double = 0.0,
 )

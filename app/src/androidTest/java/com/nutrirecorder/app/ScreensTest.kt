@@ -675,7 +675,7 @@ class ScreensTest {
         var set: List<Any?>? = null
         rule.setContent {
             NutriRecorderTheme {
-                DayTargetDialog(day, resolved, ai, onAskAi = { note = it }, onSet = { k, p, c, f, fib, src, n -> set = listOf(k, p, c, f, fib, src, n) }, onBackToPlan = {}, onDismiss = {})
+                DayTargetDialog(day, resolved, ai, onAskAi = { note = it }, onSet = { k, p, c, f, fib, src, n, _ -> set = listOf(k, p, c, f, fib, src, n) }, onBackToPlan = {}, onDismiss = {})
             }
         }
         rule.onNodeWithTag("day_ai_note").performTextInput("ran 25 km")

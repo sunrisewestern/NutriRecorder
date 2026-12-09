@@ -69,12 +69,16 @@ class WeeklyBudgetTest {
         assertEquals(0.0, leftOut.adjust, 0.0)
     }
 
-    @Test fun ownDayTargetOrLeavingTodayOutKeepsThePlan() {
+    @Test fun ownDayTargetFollowsTheWeekAndLeavingTodayOutKeepsThePlan() {
         val e = eaten(1500.0, 1500.0, 1500.0)
+        // 1,500 under, less today's own +500, over 4 days: +250.
         val own = budget(eaten = e, dayTargets = mapOf(thu.toEpochDay() to DayTargetEntity(thu.toEpochDay(), 2500.0, 150.0, 300.0, 70.0)))!!
-        assertEquals(0.0, own.adjust, 0.0)
-        assertEquals(2500.0, own.target.kcal, 0.0)
-        assertEquals("This day has its own target", own.heldBy)
+        assertNull(own.heldBy)
+        assertEquals(500.0, own.change, 0.0)
+        assertEquals(250.0, own.adjust, 0.0)
+        assertEquals(2750.0, own.target.kcal, 0.01)
+        assertEquals(150.0, own.target.protein, 0.0)
+        assertEquals("+250 kcal: 1,500 under so far this week, this day's +500 kcal spread over the week", own.note())
         val out = budget(eaten = e, statuses = mapOf(thu.toEpochDay() to DayCount.LEFT_OUT))!!
         assertEquals(2000.0, out.target.kcal, 0.0)
         assertNull(out.note())
@@ -129,19 +133,99 @@ class WeeklyBudgetTest {
     @Test fun ownDayTargetKeepsTheWeeksShareForTheAiAndTheDialog() {
         val own = DayTargetEntity(thu.toEpochDay(), 2500.0, 150.0, 300.0, 70.0)
         val b = budget(eaten = eaten(1880.0, 1900.0, 1860.0), dayTargets = mapOf(thu.toEpochDay() to own))!!
-        assertEquals(2500.0, b.target.kcal, 0.0)
+        // (360 − 500) / 4 = −35 → −40
+        assertEquals(2460.0, b.target.kcal, 0.01)
         assertEquals(90.0, b.share, 0.0)
         assertEquals(2090.0, b.weeklyPlan.kcal, 0.01)
         assertEquals(140.0, b.weeklyPlan.protein, 0.0)
+        assertEquals("+90 kcal: 360 under so far this week", b.weeklyPlan.weeklyNote)
     }
 
-    @Test fun aDayTargetsWeeklyShareIsNotCountedAsMorePlan() {
-        // Monday was set to 2,090 by the AI, 90 of it the week's share: it counts as a 2,000 plan.
-        val mondayOwn = DayTargetEntity(mon.toEpochDay(), 2090.0, 140.0, 240.0, 66.0, weeklyKcal = 90.0)
-        val b = budget(eaten = eaten(2090.0, 2000.0, 2000.0), dayTargets = mapOf(mon.toEpochDay() to mondayOwn))!!
+    @Test fun anAiChangeFollowsTheWeekAndIsGivenBack() {
+        // The AI set today to 2,290 from 2,090 (plan + 90): +200 for the day.
+        val ai = DayTargetEntity(thu.toEpochDay(), 2290.0, 150.0, 260.0, 70.0, source = TargetSource.AI, weeklyKcal = 90.0)
+        val dt = mapOf(thu.toEpochDay() to ai)
+        val b = budget(eaten = eaten(1880.0, 1900.0, 1860.0), dayTargets = dt)!!
+        assertEquals(200.0, b.change, 0.01)
+        assertEquals(2200.0, b.planned.kcal, 0.01)
+        assertEquals(40.0, b.adjust, 0.0) // (360 − 200) / 4
+        assertEquals(2240.0, b.target.kcal, 0.01)
+        assertEquals(150.0, b.target.protein, 0.0)
+        assertEquals(14000.0, b.budget, 0.01) // the week's budget doesn't grow
+        // What the dialog says the AI's 2,290 ends up as.
+        assertEquals(2240.0, b.dayKcalWith(2290.0), 0.01)
+        // Logging an earlier day differently moves the day with the week: 520 under → (520 − 200) / 4 = +80.
+        val later = budget(eaten = eaten(1880.0, 1900.0, 1700.0), dayTargets = dt)!!
+        assertEquals(2280.0, later.target.kcal, 0.01)
+    }
+
+    @Test fun savingTheEditStartUnchangedKeepsTheDay() {
+        // A typed +700 over 2,090 (plan + 90): the day shows 2,610, but an edit starts from 2,790 and saves with the 90.
+        val e = eaten(1880.0, 1900.0, 1860.0)
+        val own = DayTargetEntity(thu.toEpochDay(), 2790.0, 140.0, 400.0, 70.0, weeklyKcal = 90.0)
+        val first = budget(eaten = e, dayTargets = mapOf(thu.toEpochDay() to own))!!
+        assertEquals(2610.0, first.target.kcal, 0.01) // (360 − 700) / 4 = −85 → −90
+        val from = first.editFrom
+        assertEquals(2790.0, from.kcal, 0.01)
+        val again = DayTargetEntity(thu.toEpochDay(), from.kcal, from.protein, from.carbs, from.fat, weeklyKcal = first.share)
+        val second = budget(eaten = e, dayTargets = mapOf(thu.toEpochDay() to again))!!
+        assertEquals(first.target.kcal, second.target.kcal, 0.01)
+        assertEquals(first.target.carbs, second.target.carbs, 0.01)
+        assertEquals(first.target.fat, second.target.fat, 0.01)
+    }
+
+    @Test fun theWeeksShareComesOffInThePlansProportion() {
+        // Saved with +90 from the plan's 880:585 split, then the AI moved only carbs (+50 g, +200 kcal).
+        val carbs = 220.0 + 90 * 880.0 / 1465 / 4 + 50
+        val fat = 65.0 + 90 * 585.0 / 1465 / 9
+        val own = DayTargetEntity(thu.toEpochDay(), 2290.0, 140.0, carbs, fat, weeklyKcal = 90.0)
+        val b = budget(eaten = eaten(1880.0, 1900.0, 1860.0), dayTargets = mapOf(thu.toEpochDay() to own))!!
+        assertEquals(270.0, b.planned.carbs, 0.01)
+        assertEquals(65.0, b.planned.fat, 0.01)
+    }
+
+    @Test fun aLowerOwnTargetEatenInFullCounts() {
+        // Monday set to 1,300 (−700) and eaten: 1,300 is under 70 % of the 2,000 plan, but all of the day's own target.
+        val mondayOwn = DayTargetEntity(mon.toEpochDay(), 1300.0, 140.0, 100.0, 40.0)
+        val b = budget(eaten = eaten(1300.0, 2000.0, 2000.0), dayTargets = mapOf(mon.toEpochDay() to mondayOwn))!!
+        assertTrue(b.days[0].counted)
+        assertEquals(700.0, b.balance, 0.01)
+    }
+
+    @Test fun cappedMatchesTheRoundedChange() {
+        // 2 days left, 610 under: 305 a day rounds to 310, so the 300 cap applies.
+        val sat = thu.plusDays(2)
+        val b = WeeklyBudget.compute(sat, sat, on, targets, emptyMap(), eaten(2000.0, 2000.0, 2000.0, 1700.0, 1690.0), emptyMap())!!
+        assertEquals(300.0, b.adjust, 0.0)
+        assertTrue(b.capped)
+    }
+
+    @Test fun aPastDayChangeCountsAgainstThePlainPlan() {
+        // Monday was set to 2,290 (90 of it the week's share, +200 the day's own) and eaten in full: 290 over a 2,000 plan.
+        val mondayOwn = DayTargetEntity(mon.toEpochDay(), 2290.0, 140.0, 280.0, 66.0, weeklyKcal = 90.0)
+        val b = budget(eaten = eaten(2290.0, 2000.0, 2000.0), dayTargets = mapOf(mon.toEpochDay() to mondayOwn))!!
         assertEquals(2000.0, b.days[0].planned!!, 0.01)
-        assertEquals(-90.0, b.balance, 0.01)
+        assertEquals(200.0, b.days[0].change, 0.01)
+        assertEquals(-290.0, b.balance, 0.01)
+        assertEquals(0.0, b.reserved, 0.0)
+        assertEquals(-70.0, b.adjust, 0.0) // −290 / 4 = −72.5 → −70
         assertEquals(14000.0, b.budget, 0.01)
+    }
+
+    @Test fun aLaterDaysChangeIsGivenBackFromToday() {
+        // Saturday has its own +500; the week is on plan so far.
+        val sat = thu.plusDays(2)
+        val dt = mapOf(sat.toEpochDay() to DayTargetEntity(sat.toEpochDay(), 2500.0, 140.0, 330.0, 70.0))
+        val b = budget(eaten = eaten(2000.0, 2000.0, 2000.0), dayTargets = dt)!!
+        assertEquals(500.0, b.reserved, 0.0)
+        assertEquals(-130.0, b.adjust, 0.0) // −500 / 4 = −125 → −130
+        assertEquals(1870.0, b.target.kcal, 0.01)
+        assertEquals("−130 kcal: +500 kcal of day changes spread over the week", b.note())
+        assertTrue(b.describe(), b.describe().contains("Sat 5 Dec +500 kcal"))
+        // Saturday itself, seen from Thursday: no weekly change yet, its own +500 stands.
+        val ahead = budget(day = sat, eaten = eaten(2000.0, 2000.0, 2000.0), dayTargets = dt)!!
+        assertEquals(2500.0, ahead.target.kcal, 0.01)
+        assertEquals(0.0, ahead.share, 0.0)
     }
 
     @Test fun describeTellsTheAiTheWeekSoFar() {
@@ -162,12 +246,12 @@ class WeeklyBudgetTest {
             e[start.toEpochDay()] = 1800.0
             e[start.plusDays(5).toEpochDay()] = 2500.0
         }
-        val text = WeeklyBudget.history(thu, on, targets, emptyMap(), e, emptyMap(), weeks = 4)!!
+        val text = WeeklyBudget.history(thu, on, targets, e, emptyMap(), weeks = 4)!!
         assertTrue(text, text.contains("weeks start on Monday"))
         assertTrue(text, text.contains("Week from Mon 9 Nov: 7 days, 14,300 of 14,000 kcal (+300, +43 a day)"))
         assertTrue(text, text.contains("Week from Mon 23 Nov: no fully logged days"))
         assertTrue(text, text.contains("Mon −200 (2)"))
         assertTrue(text, text.contains("Sat +500 (2)"))
-        assertNull(WeeklyBudget.history(thu, WeeklySettings(), targets, emptyMap(), e, emptyMap()))
+        assertNull(WeeklyBudget.history(thu, WeeklySettings(), targets, e, emptyMap()))
     }
 }

@@ -367,7 +367,7 @@ class NutriRepository(
         val from = WeeklyBudget.weekStart(today, settings.weekStart).minusWeeks(weeks.toLong())
         val to = from.plusWeeks(weeks.toLong()).minusDays(1)
         return WeeklyBudget.history(
-            today, settings, targets.all(), dayTargets.all().associateBy { it.epochDay },
+            today, settings, targets.all(),
             totals(from, to).associate { it.epochDay to it.kcal },
             dayStatus.range(from.toEpochDay(), to.toEpochDay()).associate { it.epochDay to it.status },
             weeks,

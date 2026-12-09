@@ -41,6 +41,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.nutrirecorder.app.data.BudgetDay
+import com.nutrirecorder.app.data.DayAdjust
 import com.nutrirecorder.app.data.DayCount
 import com.nutrirecorder.app.data.WeeklyBudget
 import com.nutrirecorder.app.data.WeeklySettings
@@ -99,7 +100,7 @@ fun WeekBudgetDialog(w: WeeklyBudget, today: LocalDate, onSetCount: (LocalDate, 
                 HorizontalDivider()
                 Breakdown(w)
                 Text(
-                    "Changes are spread over the days left, at most ${kcal(w.cap)} kcal a day. Protein stays as planned. " +
+                    "Changes are spread over the days left, at most ${kcal(w.cap)} kcal a day; a day's own change is given back the same way. Protein stays as planned. " +
                         "An earlier day counts once it reaches ${(WeeklyBudget.AUTO_COUNT_SHARE * 100).roundToInt()} % of its plan, or when you count it.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -113,7 +114,7 @@ fun WeekBudgetDialog(w: WeeklyBudget, today: LocalDate, onSetCount: (LocalDate, 
 /** One bar a day: eaten for earlier days (faded when not counted), the target for this day and the plan after it. */
 @Composable
 private fun WeekBars(w: WeeklyBudget) {
-    val values = w.days.map { d -> if (d.past) d.eaten else if (d.date == w.day) w.target.kcal else d.planned ?: 0.0 }
+    val values = w.days.map { d -> if (d.past) d.eaten else if (d.date == w.day) w.target.kcal else (d.planned ?: 0.0) + d.change }
     val max = (values + w.days.mapNotNull { it.planned }).maxOrNull()?.takeIf { it > 0 } ?: 1.0
     val primary = MaterialTheme.colorScheme.primary
     Row(Modifier.fillMaxWidth().height(84.dp), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.Bottom) {
@@ -147,15 +148,16 @@ private fun DayRow(d: BudgetDay, w: WeeklyBudget, today: LocalDate, onSetCount: 
         Column(Modifier.weight(1f)) {
             Text(dayName(d.date, TextStyle.FULL) + if (d.date == today) " (today)" else "", style = MaterialTheme.typography.bodyMedium)
             val plan = d.planned
+            val changed = if (d.change != 0.0) " · changed ${DayAdjust.signed(d.change)}" else ""
             val detail = when {
                 plan == null -> "No targets yet"
-                d.past -> "${kcal(d.eaten)} of ${kcal(plan)} kcal · " + when {
+                d.past -> "${kcal(d.eaten)} of ${kcal(plan)} kcal$changed · " + when {
                     d.counted -> "counted" + if (d.status == null) " (looks fully logged)" else ""
                     d.status == DayCount.LEFT_OUT -> "left out"
                     else -> "not counted (looks unfinished)"
                 }
-                d.date == w.day -> if (d.status == DayCount.LEFT_OUT) "Left out: plan ${kcal(plan)} kcal" else "Target ${kcal(w.target.kcal)} kcal"
-                else -> "Plan ${kcal(plan)} kcal"
+                d.date == w.day -> if (d.status == DayCount.LEFT_OUT) "Left out: ${if (d.change != 0.0) "target ${kcal(w.target.kcal)}" else "plan ${kcal(plan)}"} kcal$changed" else "Target ${kcal(w.target.kcal)} kcal$changed"
+                else -> "Plan ${kcal(plan)} kcal$changed"
             }
             Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.testTag("${tag}_detail"))
         }
@@ -174,19 +176,24 @@ private fun DayRow(d: BudgetDay, w: WeeklyBudget, today: LocalDate, onSetCount: 
 @Composable
 private fun Breakdown(w: WeeklyBudget) {
     Column(Modifier.testTag("week_breakdown"), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Line("${dayName(w.day, TextStyle.FULL)} plan", kcal(w.planned.kcal))
+        Line("${dayName(w.day, TextStyle.FULL)} plan", kcal(w.days.firstOrNull { it.date == w.day }?.planned ?: (w.planned.kcal - w.change)))
+        if (w.change != 0.0) Line("Changed for this day", DayAdjust.signed(w.change))
         val counted = w.days.filter { it.counted }
         when {
             w.heldBy != null -> Line(w.heldBy, "±0")
-            counted.isEmpty() -> Line("No earlier days counted yet", "±0")
+            counted.isEmpty() && w.reserved == 0.0 -> Line("No earlier days counted yet", "±0")
             else -> {
                 // A range only when no day in between is missing.
                 val contiguous = counted.zipWithNext().all { (a, b) -> b.date == a.date.plusDays(1) }
                 val span = if (counted.size > 1 && contiguous) "${dayName(counted.first().date)}–${dayName(counted.last().date)}"
                 else counted.joinToString(", ") { dayName(it.date) }
                 val how = if (w.balance >= 0) "under" else "over"
+                val parts = listOfNotNull(
+                    if (counted.isNotEmpty()) "$span: ${kcal(abs(w.balance))} $how" else null,
+                    if (w.reserved != 0.0) "day changes ${DayAdjust.signed(w.reserved)}" else null,
+                )
                 Line(
-                    "$span: ${kcal(abs(w.balance))} $how, over ${days(w.daysLeft)}" + if (w.capped) " (capped)" else "",
+                    parts.joinToString(", ") + ", over ${days(w.daysLeft)}" + if (w.capped) " (capped)" else "",
                     (if (w.adjust > 0) "+" else if (w.adjust < 0) "−" else "±") + kcal(abs(w.adjust)),
                 )
             }

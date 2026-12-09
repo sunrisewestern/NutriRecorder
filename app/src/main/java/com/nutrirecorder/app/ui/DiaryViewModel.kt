@@ -54,7 +54,8 @@ fun MealWithItems.toNewEntry(servings: Double): NewEntry = NewEntry(
 sealed class DayAiUi {
     data object Idle : DayAiUi()
     data class Loading(val chars: Int = 0) : DayAiUi()
-    data class Result(val suggestion: com.nutrirecorder.app.ai.DailySuggestion, val provider: String) : DayAiUi()
+    /** [weeklyKcal]: the week's share in the plan the AI started from, saved with its numbers. */
+    data class Result(val suggestion: com.nutrirecorder.app.ai.DailySuggestion, val provider: String, val weeklyKcal: Double = 0.0) : DayAiUi()
     data class Error(val message: String) : DayAiUi()
 }
 
@@ -310,7 +311,7 @@ class DiaryViewModel(app: Application) : AndroidViewModel(app) {
                     com.nutrirecorder.app.ai.NutritionAi.dailyPrompt(dayText, planText, eatenText, training + burnedText, ProfileViewModel.profileText(nutri.profileStore.load()), note, week?.describe().orEmpty()),
                 ) { _dayAi.value = DayAiUi.Loading(it) }
                 val plan = Nutrients(planned.kcal, planned.protein, planned.carbs, planned.fat, planned.fiber)
-                DayAiUi.Result(com.nutrirecorder.app.ai.NutritionAi.parseDaily(reply.text, plan), reply.providerLabel)
+                DayAiUi.Result(com.nutrirecorder.app.ai.NutritionAi.parseDaily(reply.text, plan), reply.providerLabel, week?.share ?: 0.0)
             }.onSuccess { _dayAi.value = it }
                 .onFailure { e ->
                     if (e is kotlinx.coroutines.CancellationException) throw e
@@ -321,15 +322,26 @@ class DiaryViewModel(app: Application) : AndroidViewModel(app) {
 
     fun dismissDayAi() { dayAiJob?.cancel(); _dayAi.value = DayAiUi.Idle }
 
-    /** Sets the shown day's own targets (from the AI or typed in). */
-    fun setDayTarget(kcal: Double, protein: Double, carbs: Double, fat: Double, fiber: Double?, source: com.nutrirecorder.app.data.TargetSource, note: String) {
+    /**
+     * Sets the shown day's own targets (from the AI or typed in). [weeklyKcal] is the week's share
+     * in the numbers they started from: with the budget on, the day swaps it for the week's current
+     * share, so it keeps following the week.
+     */
+    fun setDayTarget(kcal: Double, protein: Double, carbs: Double, fat: Double, fiber: Double?, source: com.nutrirecorder.app.data.TargetSource, note: String, weeklyKcal: Double = 0.0) {
         val day = _day.value
         viewModelScope.launch {
-            // Keeps the week's share apart, so the budget doesn't count it as a bigger plan for the day.
-            val share = runCatching { repo.weeklyBudgetFor(day)?.share }.getOrNull() ?: 0.0
-            repo.setDayTarget(com.nutrirecorder.app.data.DayTargetEntity(day.toEpochDay(), kcal, protein, carbs, fat, fiber, source, note, weeklyKcal = share))
+            repo.setDayTarget(com.nutrirecorder.app.data.DayTargetEntity(day.toEpochDay(), kcal, protein, carbs, fat, fiber, source, note, weeklyKcal = weeklyKcal))
             _dayAi.value = DayAiUi.Idle
-            say("Targets changed for ${dayTitle(day, LocalDate.now()).lowercase()} only")
+            val week = runCatching { repo.weeklyBudgetFor(day) }.getOrNull()
+            val counts = week != null && day >= LocalDate.now() && week.days.none { it.date == day && it.status == com.nutrirecorder.app.data.DayCount.LEFT_OUT }
+            val title = dayTitle(day, LocalDate.now()).lowercase()
+            say(
+                when {
+                    !counts -> "Targets changed for $title only"
+                    week!!.daysLeft == 1 && day == LocalDate.now() -> "Targets changed for $title; on the week's last day the budget takes the change back"
+                    else -> "Targets changed for $title; the week gives the change back"
+                },
+            )
         }
     }
 

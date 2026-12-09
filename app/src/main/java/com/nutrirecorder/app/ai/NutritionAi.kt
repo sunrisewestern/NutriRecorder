@@ -597,9 +597,9 @@ object NutritionAi {
             appendLine("## This week (weekly budget)")
             appendLine(weekText.trim())
             appendLine(
-                "Keep the week close to its budget: the weekly share is already in the plan above, so don't add it again. " +
-                    "Change the day only for what it needs (training, activity, how I feel). If that adds to or takes from the " +
-                    "week, say so in the reason; the app counts only the weekly share as the week's own and the rest as a change to the week.",
+                "The weekly share is already in the plan above, so don't add it again. Change the day only for what it needs " +
+                    "(training, activity, how I feel): the week's budget stays the same, so the app gives back whatever you add or take " +
+                    "here over the days left, this one included. Give the change this day needs and say in the reason what it means for the week.",
             )
         }
         appendLine()

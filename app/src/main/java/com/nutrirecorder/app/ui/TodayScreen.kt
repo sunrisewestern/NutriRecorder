@@ -184,9 +184,10 @@ private fun TodayScreenBody(vm: DiaryViewModel, onAdd: (MealSlot, AddMode) -> Un
             day = day,
             current = shown ?: resolved,
             weeklyPlan = weekly?.weeklyPlan,
+            weekly = weekly,
             ai = dayAi,
             onAskAi = vm::askDayAi,
-            onSet = { k, p, c, f, fib, src, note -> vm.setDayTarget(k, p, c, f, fib, src, note); adjusting = false },
+            onSet = { k, p, c, f, fib, src, note, share -> vm.setDayTarget(k, p, c, f, fib, src, note, share); adjusting = false },
             onBackToPlan = { vm.clearDayTarget(); adjusting = false },
             onDismiss = { vm.dismissDayAi(); adjusting = false },
         )
@@ -770,7 +771,8 @@ fun CopyFromDayDialog(
 
 /**
  * This day's targets: the plan (base + weekday), a minor AI adjustment for what the day holds, or
- * your own numbers. Only this day changes.
+ * your own numbers. Without the weekly budget only this day changes; with it, the day keeps
+ * following the week and the days left give the change back.
  */
 @Composable
 fun DayTargetDialog(
@@ -778,19 +780,38 @@ fun DayTargetDialog(
     current: com.nutrirecorder.app.data.ResolvedTarget,
     ai: DayAiUi,
     onAskAi: (String) -> Unit,
-    onSet: (Double, Double, Double, Double, Double?, com.nutrirecorder.app.data.TargetSource, String) -> Unit,
+    /** kcal, protein, carbs, fat, fibre, source, note, and the week's share the numbers started from. */
+    onSet: (Double, Double, Double, Double, Double?, com.nutrirecorder.app.data.TargetSource, String, Double) -> Unit,
     onBackToPlan: () -> Unit,
     onDismiss: () -> Unit,
     /** The plan to start from and compare with; the weekday plan when null (with the weekly budget: plus the week's share). */
     weeklyPlan: com.nutrirecorder.app.data.ResolvedTarget? = null,
+    /** The weekly budget, when it's on: a change here is given back over the days left. */
+    weekly: com.nutrirecorder.app.data.WeeklyBudget? = null,
 ) {
     val planned = weeklyPlan ?: current.planned(day)
+    /** "With the weekly budget: 2,240 kcal for this day; the days left give back the rest." */
+    @Composable
+    fun WeeklyOutcome(newKcal: Double) {
+        val w = weekly ?: return
+        if (w.heldBy != null || kotlin.math.abs(newKcal - planned.kcal) < 1) return
+        val ends = w.dayKcalWith(newKcal)
+        Text(
+            "With the weekly budget: ${fmtKcal(ends)} kcal for this day; the ${if (w.daysLeft == 1) "week" else "days left"} give back the rest.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.testTag("day_weekly_outcome"),
+        )
+    }
     var note by rememberSaveable { mutableStateOf("") }
     var manual by remember { mutableStateOf(false) }
-    var kcal by remember { mutableStateOf(current.kcal.toField0()) }
-    var p by remember { mutableStateOf(current.protein.toField0()) }
-    var c by remember { mutableStateOf(current.carbs.toField0()) }
-    var f by remember { mutableStateOf(current.fat.toField0()) }
+    // Typed numbers start from (and are saved with) the week's share the edit starts from, not the day's live change.
+    val editFrom = weekly?.editFrom ?: current
+    val editShare = weekly?.share ?: current.dayTarget?.weeklyKcal ?: 0.0
+    var kcal by remember { mutableStateOf(editFrom.kcal.toField0()) }
+    var p by remember { mutableStateOf(editFrom.protein.toField0()) }
+    var c by remember { mutableStateOf(editFrom.carbs.toField0()) }
+    var f by remember { mutableStateOf(editFrom.fat.toField0()) }
     fun line(k: Double, pr: Double, cb: Double, ft: Double) = "${fmtKcal(k)} kcal · P ${pr.toInt()} · C ${cb.toInt()} · F ${ft.toInt()} g"
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -810,6 +831,7 @@ fun DayTargetDialog(
                         NumberField("Carbs", c, { c = it }, Modifier.weight(1f), "g")
                         NumberField("Fat", f, { f = it }, Modifier.weight(1f), "g")
                     }
+                    kcal.toAmount()?.let { WeeklyOutcome(it) }
                 } else when (ai) {
                     is DayAiUi.Loading -> {
                         androidx.compose.material3.LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -820,6 +842,7 @@ fun DayTargetDialog(
                         Text(ai.provider, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Text(line(s.kcal, s.protein, s.carbs, s.fat), fontWeight = FontWeight.Bold, modifier = Modifier.testTag("day_ai_values"))
                         Text("${com.nutrirecorder.app.data.DayAdjust.signed(s.kcal - planned.kcal)} kcal compared with the plan", style = MaterialTheme.typography.bodySmall)
+                        WeeklyOutcome(s.kcal)
                         if (s.reason.isNotBlank()) Text(s.reason, style = MaterialTheme.typography.bodyMedium)
                         if (s.capped) Text("Limited to a minor change (±${(com.nutrirecorder.app.ai.NutritionAi.MAX_DAILY_CHANGE * 100).toInt()} % calories).", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary)
                     }
@@ -842,12 +865,12 @@ fun DayTargetDialog(
         confirmButton = {
             when {
                 manual -> TextButton(
-                    onClick = { onSet(kcal.toAmount() ?: planned.kcal, p.toAmount() ?: planned.protein, c.toAmount() ?: planned.carbs, f.toAmount() ?: planned.fat, planned.fiber, com.nutrirecorder.app.data.TargetSource.MANUAL, "") },
+                    onClick = { onSet(kcal.toAmount() ?: planned.kcal, p.toAmount() ?: planned.protein, c.toAmount() ?: planned.carbs, f.toAmount() ?: planned.fat, planned.fiber, com.nutrirecorder.app.data.TargetSource.MANUAL, "", editShare) },
                     enabled = (kcal.toAmount() ?: 0.0) >= 1000,
                     modifier = Modifier.testTag("day_save"),
                 ) { Text("Use for this day") }
                 ai is DayAiUi.Result -> TextButton(
-                    onClick = { ai.suggestion.let { onSet(it.kcal, it.protein, it.carbs, it.fat, it.fiber, com.nutrirecorder.app.data.TargetSource.AI, it.reason) } },
+                    onClick = { ai.suggestion.let { onSet(it.kcal, it.protein, it.carbs, it.fat, it.fiber, com.nutrirecorder.app.data.TargetSource.AI, it.reason, ai.weeklyKcal) } },
                     modifier = Modifier.testTag("day_ai_apply"),
                 ) { Text("Use for this day") }
                 else -> Unit
