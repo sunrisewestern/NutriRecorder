@@ -178,7 +178,7 @@ class BarcodeInput internal constructor(
  * it shouldn't wait on a snackbar); [onError] gets readable failures.
  */
 @Composable
-fun rememberBarcodeInput(onCode: suspend (String) -> Unit, onError: suspend (String) -> Unit): BarcodeInput {
+fun rememberBarcodeInput(onCode: suspend (String) -> Unit, onError: suspend (String) -> Unit, typedLabel: String = "Look up"): BarcodeInput {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var busy by remember { mutableStateOf(false) }
@@ -191,7 +191,7 @@ fun rememberBarcodeInput(onCode: suspend (String) -> Unit, onError: suspend (Str
         busy = true
         scope.launch {
             val error = try {
-                read()?.let { currentOnCode(it) }
+                read()?.trim()?.takeIf { it.isNotEmpty() }?.let { currentOnCode(it) }
                 null
             } catch (e: Exception) {
                 if (e is kotlinx.coroutines.CancellationException) throw e
@@ -209,7 +209,7 @@ fun rememberBarcodeInput(onCode: suspend (String) -> Unit, onError: suspend (Str
             readBarcode(context, uri) ?: throw IllegalStateException("No barcode found in that picture. Try a sharper, closer one, or type the number.")
         }
     }
-    if (typing) BarcodeNumberDialog(onDismiss = { typing = false }) { code -> typing = false; lookup { code } }
+    if (typing) BarcodeNumberDialog(typedLabel, onDismiss = { typing = false }) { code -> typing = false; lookup { code } }
 
     return BarcodeInput(
         camera = { lookup { scanBarcode(context) } },
@@ -227,10 +227,10 @@ fun rememberBarcodeInput(onCode: suspend (String) -> Unit, onError: suspend (Str
 
 /** The "Scan" button: a menu of camera, picture and typing. */
 @Composable
-fun BarcodeScanButton(input: BarcodeInput) {
+fun BarcodeScanButton(input: BarcodeInput, label: String = "Scan") {
     var open by remember { mutableStateOf(false) }
     Box {
-        TextButton(onClick = { open = true }, enabled = !input.busy, modifier = Modifier.testTag("scan_barcode")) { Text("Scan") }
+        TextButton(onClick = { open = true }, enabled = !input.busy, modifier = Modifier.testTag("scan_barcode")) { Text(label) }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             DropdownMenuItem(text = { Text("Scan with camera") }, onClick = { open = false; input.camera() }, modifier = Modifier.testTag("scan_camera"))
             DropdownMenuItem(text = { Text("Barcode in a photo") }, onClick = { open = false; input.gallery() }, modifier = Modifier.testTag("scan_gallery"))
@@ -240,7 +240,7 @@ fun BarcodeScanButton(input: BarcodeInput) {
 }
 
 @Composable
-private fun BarcodeNumberDialog(onDismiss: () -> Unit, onLookUp: (String) -> Unit) {
+private fun BarcodeNumberDialog(confirmLabel: String, onDismiss: () -> Unit, onLookUp: (String) -> Unit) {
     var text by rememberSaveable { mutableStateOf("") }
     val code = normalizeBarcode(text)
     AlertDialog(
@@ -265,7 +265,7 @@ private fun BarcodeNumberDialog(onDismiss: () -> Unit, onLookUp: (String) -> Uni
                 )
             }
         },
-        confirmButton = { TextButton(onClick = { code?.let(onLookUp) }, enabled = code != null, modifier = Modifier.testTag("barcode_lookup")) { Text("Look up") } },
+        confirmButton = { TextButton(onClick = { code?.let(onLookUp) }, enabled = code != null, modifier = Modifier.testTag("barcode_lookup")) { Text(confirmLabel) } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
 }

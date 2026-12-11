@@ -47,7 +47,7 @@ enum class PortionUnit { GRAM, SERVING }
 @Entity(
     tableName = "foods",
     // Online foods are stored once; custom foods have no sourceId (NULLs never collide).
-    indices = [Index(value = ["source", "sourceId"], unique = true), Index("name")],
+    indices = [Index(value = ["source", "sourceId"], unique = true), Index("name"), Index("barcode")],
 )
 data class FoodEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
@@ -67,6 +67,11 @@ data class FoodEntity(
     val photoPath: String? = null,
     /** Last edit of the food itself (not favouriting or logging). 0 for foods from before database version 4. */
     @androidx.room.ColumnInfo(defaultValue = "0") val updatedAt: Long = System.currentTimeMillis(),
+    /**
+     * The product barcode that finds this food when scanned (at most one food holds a code; see
+     * [NutriRepository.saveFood]). Custom foods from before database version 8 kept theirs in [sourceId].
+     */
+    val barcode: String? = null,
 ) {
     /** Units this food can be measured in. */
     val units: List<PortionUnit>

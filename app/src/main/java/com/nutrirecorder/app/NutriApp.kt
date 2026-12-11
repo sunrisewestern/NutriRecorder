@@ -48,7 +48,12 @@ class NutriApp : Application() {
     /** Weight and body composition from the health apps; reads go to whichever database is current. */
     val bodySync by lazy { com.nutrirecorder.app.health.BodySync({ repository }, healthConnect, samsung, prefs) }
     val ai: AiService get() = AiService(this, database.providerDao())
-    val openFoodFacts by lazy { OpenFoodFactsClient() }
+    private val defaultOpenFoodFacts by lazy { OpenFoodFactsClient() }
+    @Volatile private var testOpenFoodFacts: OpenFoodFactsClient? = null
+    val openFoodFacts: OpenFoodFactsClient get() = testOpenFoodFacts ?: defaultOpenFoodFacts
+
+    /** Instrumented tests answer Open Food Facts lookups themselves (null goes back to the real one). */
+    fun useOpenFoodFactsForTests(client: OpenFoodFactsClient?) { testOpenFoodFacts = client }
     val usda by lazy { UsdaClient({ prefs.usdaApiKey }) }
     val usdaOffline by lazy { com.nutrirecorder.app.food.UsdaOffline.create(this) }
 

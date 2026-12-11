@@ -17,6 +17,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -89,6 +90,20 @@ class RepositoryTest {
         val b = repo.remember(off.copy(name = "Yogurt again"))
         assertEquals(a.id, b.id)
         assertEquals(a.id, repo.foodByBarcode("931")!!.id)
+    }
+
+    @Test fun aBarcodeFindsOneFoodAndAProductGetsItsOwnCodeBack() = runBlocking {
+        val off = repo.remember(FoodEntity(name = "Yogurt", source = FoodSource.OFF, sourceId = "931", nutrients = Nutrients(86.0)))
+        val mine = repo.saveFood(FoodEntity(name = "My yogurt", nutrients = Nutrients(90.0)))
+        assertTrue(repo.setBarcode(mine, "931"))
+        assertEquals(mine, repo.foodByBarcode("931")!!.id)
+        assertNull(repo.food(off.id)!!.barcode)
+
+        // Freed again: looking the product up online gives it back its own code.
+        repo.deleteFood(repo.food(mine)!!)
+        assertEquals(off.id, repo.remember(off.copy(id = 0, barcode = null)).id)
+        assertEquals(off.id, repo.foodByBarcode("931")!!.id)
+        assertFalse(repo.setBarcode(mine, "931")) // deleted
     }
 
     @Test fun mealSaveReplacesItemsAndKeepsId() = runBlocking {

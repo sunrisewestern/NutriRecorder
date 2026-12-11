@@ -280,6 +280,8 @@ class BackupManager(private val context: Context) {
 
             dao.deleteMealItems(); dao.deleteMeals(); dao.deleteFoods(); dao.deleteTargets(); dao.deleteDayTargets(); dao.deleteDayStatuses()
             readLines(z, FOODS, 500, FoodEntity::class.java) { b, _ -> dao.insertFoods(b.map { it.copy(photoPath = thumb(it.photoPath)) }) }
+            // Backups from before barcodes had their own column keep them in sourceId (inside this transaction).
+            com.nutrirecorder.app.data.BarcodeMigration.BARCODE_BACKFILL.forEach { app.database.openHelper.writableDatabase.execSQL(it) }
             readLines(z, MEALS, 500, MealEntity::class.java) { b, _ -> dao.insertMeals(b.map { it.copy(photoPath = thumb(it.photoPath)) }) }
             readLines(z, MEAL_ITEMS, 500, MealItemEntity::class.java) { b, _ -> dao.insertMealItems(b) }
             // Gson skips constructor defaults: an older backup without weekday plans gets "" here, not null.

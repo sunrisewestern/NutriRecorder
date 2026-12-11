@@ -123,7 +123,7 @@ class FoodsViewModel(app: Application) : AndroidViewModel(app) {
         { e -> SourceState(error = if (e is kotlinx.coroutines.TimeoutCancellationException) "Timed out" else e.message ?: "Search failed") },
     )
 
-    /** Your own foods first (a custom food can carry a barcode), then Open Food Facts. */
+    /** Your own foods first (any saved food can carry a barcode), then Open Food Facts. */
     suspend fun lookupBarcode(code: String): BarcodeResult {
         repo.foodByBarcode(code)?.let { return BarcodeResult.Found(it) }
         return runCatching { nutri.openFoodFacts.barcode(code) }.fold(
@@ -343,5 +343,15 @@ class FoodsViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** A blank custom food, optionally for a scanned barcode nobody knew. */
-    fun newFood(barcode: String? = null) = FoodEntity(name = "", source = FoodSource.CUSTOM, sourceId = barcode, nutrients = com.nutrirecorder.app.data.Nutrients())
+    fun newFood(barcode: String? = null) = FoodEntity(name = "", source = FoodSource.CUSTOM, barcode = barcode, nutrients = com.nutrirecorder.app.data.Nutrients())
+
+    /** The food that has this barcode now, if any (to warn before moving it). */
+    suspend fun foodWithBarcode(code: String): FoodEntity? = repo.foodByBarcode(code)
+
+    /** Registers a scanned barcode on a saved food and returns the updated food (to log it); null if it was deleted. */
+    suspend fun linkBarcode(food: FoodEntity, code: String): FoodEntity? {
+        if (!repo.setBarcode(food.id, code)) return null
+        _messages.tryEmit("Barcode $code now finds ${food.name}")
+        return food.copy(barcode = code)
+    }
 }

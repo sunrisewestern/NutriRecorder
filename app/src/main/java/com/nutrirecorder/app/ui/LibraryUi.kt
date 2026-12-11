@@ -170,7 +170,7 @@ fun FoodDetailDialog(
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 food.photoPath?.let { PhotoPreview(it, maxHeight = 160.dp) }
-                val sub = listOf(food.brand, food.source.label).filter { it.isNotBlank() }.joinToString(" · ")
+                val sub = listOf(food.brand, food.source.label, food.barcode?.let { "Barcode $it" }.orEmpty()).filter { it.isNotBlank() }.joinToString(" · ")
                 if (sub.isNotBlank()) Text(sub, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text("Nutrition $basis", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
                 NutrientTable(food.nutrients, Modifier.testTag("detail_nutrients"))

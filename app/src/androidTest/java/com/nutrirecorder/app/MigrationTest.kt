@@ -85,5 +85,26 @@ class MigrationTest {
         }
     }
 
+    @Test fun migrate7To8MovesBarcodesIntoTheirOwnColumn() {
+        val columns = "name, brand, source, sourceId, per100g, servingGrams, servingLabel, favorite, useCount, lastUsedAt, createdAt, photoPath, updatedAt, kcal, protein, carbs, fat"
+        helper.createDatabase(DB, 7).use { db ->
+            db.execSQL("INSERT INTO foods ($columns) VALUES ('My bar', '', 'CUSTOM', '111', 0, 40, 'bar', 1, 0, 0, 1, NULL, 0, 180, 5, 25, 6)")
+            db.execSQL("INSERT INTO foods ($columns) VALUES ('Yogurt', '', 'OFF', '222', 1, NULL, '', 0, 0, 0, 2, NULL, 0, 86, 4, 6, 3)")
+            // The same code as the custom food: the user's own food keeps it.
+            db.execSQL("INSERT INTO foods ($columns) VALUES ('Other bar', '', 'OFF', '111', 1, NULL, '', 0, 0, 0, 3, NULL, 0, 400, 8, 60, 14)")
+            db.execSQL("INSERT INTO foods ($columns) VALUES ('Rice', '', 'USDA', '333', 1, NULL, '', 0, 0, 0, 4, NULL, 0, 130, 3, 28, 0)")
+        }
+        helper.runMigrationsAndValidate(DB, 8, true).use { db ->
+            db.query("SELECT name, barcode, sourceId FROM foods ORDER BY createdAt").use { c ->
+                val found = buildList { while (c.moveToNext()) add(Triple(c.getString(0), c.getString(1), c.getString(2))) }
+                // A custom food's old copy in sourceId is dropped; online foods keep their ids.
+                assertEquals(
+                    listOf(Triple("My bar", "111", null), Triple("Yogurt", "222", "222"), Triple("Other bar", null, "111"), Triple("Rice", null, "333")),
+                    found,
+                )
+            }
+        }
+    }
+
     private companion object { const val DB = "migration-test.db" }
 }

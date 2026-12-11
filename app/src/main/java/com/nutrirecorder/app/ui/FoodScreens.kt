@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -322,7 +323,7 @@ fun AddFoodScreen(
     val sortedFoods = remember(foods, sort) { foods.sortedFoods(sort) }
     val sortedMeals = remember(meals, sort) { meals.sortedMeals(sort) }
     var pickedMeal by remember { mutableStateOf<MealWithItems?>(null) }
-    var notFound by remember { mutableStateOf<String?>(null) }
+    var notFound by rememberSaveable { mutableStateOf<String?>(null) }
 
     LaunchedEffect(Unit) { vm.messages.collect { snackbar.showSnackbar(it) } }
 
@@ -396,17 +397,92 @@ fun AddFoodScreen(
         MealDetailDialog(m, slot, onDismiss = { pickedMeal = null }, onAdd = { servings, s -> vm.logMeal(day, s, m, servings); pickedMeal = null })
     }
     notFound?.let { code ->
-        AlertDialog(
-            onDismissRequest = { notFound = null },
-            title = { Text("Product not found") },
-            text = { Text("Barcode $code isn't in Open Food Facts. Create it as your own food? Photograph its nutrition label and AI reads the values, or type them in. Next time the barcode finds it.") },
-            confirmButton = {
-                Row {
-                    TextButton(onClick = { notFound = null; onCreateFood(code, false) }, modifier = Modifier.testTag("not_found_type")) { Text("Type values") }
-                    TextButton(onClick = { notFound = null; onCreateFood(code, true) }, modifier = Modifier.testTag("not_found_label")) { Text("Photo of label") }
+        BarcodeNotFoundDialog(
+            code, foods,
+            onDismiss = { notFound = null },
+            onCreate = { label -> notFound = null; onCreateFood(code, label) },
+            onLink = { f -> notFound = null; scope.launch { vm.linkBarcode(f, code)?.let { picked = it } } },
+        )
+    }
+}
+
+/**
+ * A scanned barcode that nobody knows: create a food for it (label photo or typed values), or register it on a
+ * food already saved. Either way, scanning it next time finds that food.
+ */
+@Composable
+fun BarcodeNotFoundDialog(
+    code: String,
+    foods: List<FoodEntity>,
+    onDismiss: () -> Unit,
+    onCreate: (fromLabel: Boolean) -> Unit,
+    onLink: (FoodEntity) -> Unit,
+) {
+    var linking by rememberSaveable(code) { mutableStateOf(false) }
+    if (linking) {
+        LinkBarcodeDialog(code, foods, onDismiss = { linking = false }, onPick = onLink)
+        return
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        modifier = Modifier.testTag("barcode_not_found"),
+        title = { Text("Product not found") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("Barcode $code isn't in Open Food Facts or your foods. Create a food for it, or give it to a food you already have. Next time the barcode finds it.")
+                Spacer(Modifier.height(4.dp))
+                TextButton(onClick = { onCreate(true) }, modifier = Modifier.fillMaxWidth().testTag("not_found_label")) { Text("New food: photo of label") }
+                TextButton(onClick = { onCreate(false) }, modifier = Modifier.fillMaxWidth().testTag("not_found_type")) { Text("New food: type values") }
+                TextButton(
+                    onClick = { linking = true },
+                    enabled = foods.isNotEmpty(),
+                    modifier = Modifier.fillMaxWidth().testTag("not_found_link"),
+                ) { Text("Link to one of my foods") }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
+/** Picks a saved food to register [code] on; asks first when that food already has another barcode. */
+@Composable
+fun LinkBarcodeDialog(code: String, foods: List<FoodEntity>, onDismiss: () -> Unit, onPick: (FoodEntity) -> Unit) {
+    var filter by rememberSaveable { mutableStateOf("") }
+    var replacing by remember { mutableStateOf<FoodEntity?>(null) }
+    val shown = remember(foods, filter) {
+        foods.filter { filter.isBlank() || it.name.contains(filter, true) || it.brand.contains(filter, true) }
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        modifier = Modifier.testTag("link_barcode"),
+        title = { Text("Link barcode $code") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Which food is it? Scanning this barcode will open it.", style = MaterialTheme.typography.bodySmall)
+                OutlinedTextField(
+                    filter, { filter = it },
+                    placeholder = { Text("Filter") }, singleLine = true,
+                    leadingIcon = { Icon(Icons.Filled.Search, null) },
+                    modifier = Modifier.fillMaxWidth().testTag("link_filter"),
+                )
+                LazyColumn(Modifier.heightIn(max = 360.dp).testTag("link_list")) {
+                    if (shown.isEmpty()) item { EmptyHint("No food matches.") }
+                    items(shown, key = { it.id }) { f ->
+                        FoodRow(f, onClick = { if (f.barcode != null && f.barcode != code) replacing = f else onPick(f) })
+                    }
                 }
-            },
-            dismissButton = { TextButton(onClick = { notFound = null }) { Text("Cancel") } },
+            }
+        },
+        confirmButton = {},
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+    replacing?.let { f ->
+        AlertDialog(
+            onDismissRequest = { replacing = null },
+            title = { Text("Replace its barcode?") },
+            text = { Text("${f.name} already has barcode ${f.barcode}. A food keeps one barcode, so that one will no longer find it.") },
+            confirmButton = { TextButton(onClick = { replacing = null; onPick(f) }, modifier = Modifier.testTag("confirm_replace_barcode")) { Text("Replace") } },
+            dismissButton = { TextButton(onClick = { replacing = null }) { Text("Cancel") } },
         )
     }
 }
@@ -422,7 +498,8 @@ fun FoodsTab(
     onTab: (Int) -> Unit,
     onEditFood: (Long?) -> Unit,
     onEditMeal: (Long?) -> Unit,
-    onCreateFoodForBarcode: (String) -> Unit,
+    /** Opens the editor for a new food with this barcode; [fromLabel] starts with the label camera. */
+    onCreateFoodForBarcode: (code: String, fromLabel: Boolean) -> Unit,
 ) {
     val search by vm.search.collectAsStateWithLifecycle()
     val foods by vm.foods.collectAsStateWithLifecycle()
@@ -438,6 +515,7 @@ fun FoodsTab(
     var deleteMeal by remember { mutableStateOf<MealWithItems?>(null) }
     var filter by rememberSaveable { mutableStateOf("") }
     var mealFilter by rememberSaveable { mutableStateOf("") }
+    var notFound by rememberSaveable { mutableStateOf<String?>(null) }
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     LaunchedEffect(Unit) { vm.messages.collect { snackbar.showSnackbar(it) } }
@@ -445,7 +523,7 @@ fun FoodsTab(
         onCode = { code ->
             when (val r = vm.lookupBarcode(code)) {
                 is BarcodeResult.Found -> picked = r.food
-                is BarcodeResult.NotFound -> onCreateFoodForBarcode(r.code)
+                is BarcodeResult.NotFound -> notFound = r.code
                 is BarcodeResult.Failed -> scope.launch { snackbar.showSnackbar(r.message) }
             }
         },
@@ -558,6 +636,14 @@ fun FoodsTab(
     deleteFood?.let { f ->
         ConfirmDeleteDialog(f.name, "My foods", onDismiss = { deleteFood = null }) { vm.deleteFood(f); deleteFood = null }
     }
+    notFound?.let { code ->
+        BarcodeNotFoundDialog(
+            code, foods,
+            onDismiss = { notFound = null },
+            onCreate = { label -> notFound = null; onCreateFoodForBarcode(code, label) },
+            onLink = { f -> notFound = null; scope.launch { vm.linkBarcode(f, code)?.let { detailFood = it.id } } },
+        )
+    }
     deleteMeal?.let { m ->
         ConfirmDeleteDialog(m.meal.name, "My meals", onDismiss = { deleteMeal = null }) { vm.deleteMeal(m.meal); deleteMeal = null }
     }
@@ -624,6 +710,7 @@ fun FoodEditorScreen(
         cameraOnOpen = scanLabel,
         aiPhotos = aiPhotos,
         drawPicture = vm::drawPicture,
+        barcodeOwner = vm::foodWithBarcode,
     )
     // Saved from "Add": log it right away (dismissing keeps it in My foods without logging).
     val log = logTo
@@ -665,6 +752,8 @@ fun FoodEditorContent(
     aiPhotos: PhotoAttachments? = null,
     /** Draws a picture from a prompt and returns its thumbnail's path; null hides "AI picture". */
     drawPicture: (suspend (String) -> String)? = null,
+    /** The food that has a barcode now (to say saving moves it); null hides the barcode row. */
+    barcodeOwner: (suspend (String) -> FoodEntity?)? = null,
 ) {
     var name by rememberSaveable { mutableStateOf(initial.name) }
     var brand by rememberSaveable { mutableStateOf(initial.brand) }
@@ -679,6 +768,8 @@ fun FoodEditorContent(
     var sugar by rememberSaveable { mutableStateOf(initial.nutrients.sugar.toField()) }
     var sodium by rememberSaveable { mutableStateOf(initial.nutrients.sodiumMg.toField()) }
     var photoPath by rememberSaveable { mutableStateOf(initial.photoPath) }
+    var barcode by rememberSaveable { mutableStateOf(initial.barcode) }
+    var barcodeError by remember { mutableStateOf<String?>(null) }
     val context = LocalContext.current
     val macroKcal = (p.toAmount() ?: 0.0) * 4 + (c.toAmount() ?: 0.0) * 4 + (f.toAmount() ?: 0.0) * 9
     val resolvedKcal = kcal.toAmount()?.takeIf { it > 0 } ?: macroKcal
@@ -756,7 +847,9 @@ fun FoodEditorContent(
                 draw = drawPicture?.let { d -> { d(com.nutrirecorder.app.ai.ImageGen.prompt(name, brand)) } },
                 drawEnabled = name.isNotBlank(),
             )
-            initial.sourceId?.takeIf { initial.source == FoodSource.CUSTOM }?.let { Text("Barcode $it", style = MaterialTheme.typography.bodySmall) }
+            if (barcodeOwner != null) {
+                BarcodeRow(barcode, initial.id, barcodeOwner, barcodeError, onError = { barcodeError = it }) { barcode = it; barcodeError = null }
+            } else barcode?.let { Text("Barcode $it", style = MaterialTheme.typography.bodySmall) }
             if (initial.source != FoodSource.CUSTOM) Text("From ${initial.source.label}; your edits are kept.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Text("Values are", style = MaterialTheme.typography.labelLarge)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -803,6 +896,7 @@ fun FoodEditorContent(
                             ),
                             favorite = if (isNew) true else initial.favorite,
                             photoPath = photoPath,
+                            barcode = barcode,
                         ),
                     )
                 },
@@ -810,6 +904,52 @@ fun FoodEditorContent(
                 modifier = Modifier.fillMaxWidth().testTag("food_save"),
             ) { Text("Save") }
         }
+    }
+}
+
+/**
+ * The food's barcode, with Scan (camera, picture or typed) to set or change it and Remove. Says when the code
+ * belongs to another food now: saving moves it here.
+ */
+@Composable
+private fun BarcodeRow(
+    code: String?,
+    foodId: Long,
+    owner: suspend (String) -> FoodEntity?,
+    error: String?,
+    onError: (String?) -> Unit,
+    onCode: (String?) -> Unit,
+) {
+    val input = rememberBarcodeInput(onCode = { onCode(it) }, onError = { onError(it) }, typedLabel = "Use")
+    var otherFood by remember { mutableStateOf<FoodEntity?>(null) }
+    LaunchedEffect(code, foodId) {
+        otherFood = null
+        otherFood = code?.let { runCatching { owner(it) }.getOrNull() }?.takeIf { it.id != foodId }
+    }
+    Column(Modifier.fillMaxWidth().testTag("barcode_row")) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Barcode", style = MaterialTheme.typography.labelLarge)
+                Text(
+                    code ?: "None. Add one so scanning the package finds this food.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (code != null) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.testTag("barcode_value"),
+                )
+            }
+            if (input.busy) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+            BarcodeScanButton(input, if (code == null) "Add" else "Change")
+            if (code != null) TextButton(onClick = { onCode(null) }, modifier = Modifier.testTag("barcode_remove")) { Text("Remove") }
+        }
+        otherFood?.let {
+            Text(
+                "${it.name} has this barcode now; saving moves it to this food.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.tertiary,
+                modifier = Modifier.testTag("barcode_moves"),
+            )
+        }
+        error?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
     }
 }
 

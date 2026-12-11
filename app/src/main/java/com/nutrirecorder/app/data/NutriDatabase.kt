@@ -84,6 +84,13 @@ interface FoodDao {
 
     @Query("SELECT * FROM foods WHERE id = :id") suspend fun byId(id: Long): FoodEntity?
     @Query("SELECT * FROM foods WHERE source = :source AND sourceId = :sourceId") suspend fun bySource(source: FoodSource, sourceId: String): FoodEntity?
+    @Query("SELECT * FROM foods WHERE barcode = :code ORDER BY id LIMIT 1") suspend fun byBarcode(code: String): FoodEntity?
+
+    /** Takes [code] off every food but [keepId] (a barcode finds one food). */
+    @Query("UPDATE foods SET barcode = NULL WHERE barcode = :code AND id != :keepId") suspend fun releaseBarcode(code: String, keepId: Long)
+
+    /** Sets one food's barcode without touching its other columns; returns the rows changed (0: it's gone). */
+    @Query("UPDATE foods SET barcode = :code WHERE id = :id") suspend fun setBarcode(id: Long, code: String): Int
     @Insert suspend fun insert(f: FoodEntity): Long
     @androidx.room.Update suspend fun update(f: FoodEntity)
     @Delete suspend fun delete(f: FoodEntity)
@@ -197,15 +204,15 @@ interface BackupDao {
         MealItemEntity::class, TargetEntity::class, AiProviderEntity::class, DayTargetEntity::class,
         DayStatusEntity::class, BodyMeasurementEntity::class,
     ],
-    version = 7,
+    version = 8,
     exportSchema = true,
     // 2: weekday plans on targets, per-day targets. 3: food and meal thumbnails. 4: when a food was last edited.
     // 5: days counted in or left out of the weekly budget. 6: the weekly share in a day's own target.
-    // 7: weight and body composition read from Health Connect / Samsung Health.
+    // 7: weight and body composition read from Health Connect / Samsung Health. 8: a barcode on any food.
     autoMigrations = [
         androidx.room.AutoMigration(from = 1, to = 2), androidx.room.AutoMigration(from = 2, to = 3), androidx.room.AutoMigration(from = 3, to = 4),
         androidx.room.AutoMigration(from = 4, to = 5), androidx.room.AutoMigration(from = 5, to = 6),
-        androidx.room.AutoMigration(from = 6, to = 7),
+        androidx.room.AutoMigration(from = 6, to = 7), androidx.room.AutoMigration(from = 7, to = 8, spec = BarcodeMigration::class),
     ],
 )
 abstract class NutriDatabase : RoomDatabase() {
@@ -226,6 +233,24 @@ abstract class NutriDatabase : RoomDatabase() {
 
         fun inMemory(context: Context): NutriDatabase =
             Room.inMemoryDatabaseBuilder(context.applicationContext, NutriDatabase::class.java).build()
+    }
+}
+
+/** Version 8: foods get a barcode column, filled from custom foods' and Open Food Facts products' sourceId. */
+class BarcodeMigration : androidx.room.migration.AutoMigrationSpec {
+    override fun onPostMigrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+        BARCODE_BACKFILL.forEach { db.execSQL(it) }
+    }
+
+    companion object {
+        /**
+         * Custom foods first, then Open Food Facts products (whose id is their barcode), each code on one food. A
+         * custom food's copy in sourceId is then dropped: left there it could bring back a barcode moved elsewhere.
+         */
+        val BARCODE_BACKFILL = listOf("CUSTOM", "OFF").map { source ->
+            "UPDATE foods SET barcode = sourceId WHERE barcode IS NULL AND source = '$source' AND sourceId IS NOT NULL AND sourceId != '' " +
+                "AND NOT EXISTS (SELECT 1 FROM foods AS other WHERE other.barcode = foods.sourceId)"
+        } + "UPDATE foods SET sourceId = NULL WHERE source = 'CUSTOM'"
     }
 }
 

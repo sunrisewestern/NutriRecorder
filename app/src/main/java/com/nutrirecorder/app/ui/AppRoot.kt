@@ -225,7 +225,7 @@ fun AppRoot(
                     onTab = { foodsSection = it },
                     onEditFood = { overlay = Overlay.FoodEditor(it, null) },
                     onEditMeal = { overlay = Overlay.MealEditor(it) },
-                    onCreateFoodForBarcode = { overlay = Overlay.FoodEditor(null, it) },
+                    onCreateFoodForBarcode = { code, label -> overlay = Overlay.FoodEditor(null, code, label = label) },
                 )
                 Tab.TRENDS -> TrendsScreen(diaryVm, onOpenDay = { diaryVm.setDay(it); tab = Tab.TODAY.ordinal })
                 Tab.PROFILE -> ProfileScreen(profileVm)

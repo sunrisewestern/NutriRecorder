@@ -209,7 +209,7 @@ class LibraryAndDescriptionTest {
     }
 
     @Test fun typedBarcodeFindsASavedFood() {
-        val id = saveFood(oatBar.copy(sourceId = "3017620422003"))
+        val id = saveFood(oatBar.copy(barcode = "3017620422003"))
         launch()
         rule.onNodeWithTag("tab_FOODS").performClick()
         rule.onNodeWithText("Search").performClick()

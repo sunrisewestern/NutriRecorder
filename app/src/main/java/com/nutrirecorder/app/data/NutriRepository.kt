@@ -257,14 +257,27 @@ class NutriRepository(
     suspend fun searchFoods(q: String): List<FoodEntity> = foods.search(q.trim())
     suspend fun food(id: Long) = foods.byId(id)
 
-    /** A library food with this barcode: one the user created for it, or a saved Open Food Facts product. */
-    suspend fun foodByBarcode(code: String): FoodEntity? =
-        foods.bySource(FoodSource.CUSTOM, code) ?: foods.bySource(FoodSource.OFF, code)
+    /** The library food registered for this barcode: any food the user gave it, or a saved Open Food Facts product. */
+    suspend fun foodByBarcode(code: String): FoodEntity? = foods.byBarcode(code)
 
-    /** [edited]: the food's own values changed (sets [FoodEntity.updatedAt]); false for favouriting. */
+    /**
+     * [edited]: the food's own values changed (sets [FoodEntity.updatedAt]); false for favouriting. Its barcode,
+     * if any, moves here from whichever food had it.
+     */
     suspend fun saveFood(f: FoodEntity, edited: Boolean = true): Long {
-        val g = if (edited) f.copy(updatedAt = System.currentTimeMillis()) else f
-        return if (g.id == 0L) foods.insert(g) else { foods.update(g); g.id }
+        var g = if (edited) f.copy(updatedAt = System.currentTimeMillis()) else f
+        // A custom food's barcode lives in its own column now; the old copy in sourceId would only go stale.
+        if (g.source == FoodSource.CUSTOM && g.sourceId != null) g = g.copy(sourceId = null)
+        return db.withTransaction {
+            val id = if (g.id == 0L) foods.insert(g) else { foods.update(g); g.id }
+            g.barcode?.let { if (foods.byId(id) != null) foods.releaseBarcode(it, id) }
+            id
+        }
+    }
+
+    /** Registers [code] on a library food (taking it off any other), so scanning it finds this food. False if it's gone. */
+    suspend fun setBarcode(foodId: Long, code: String): Boolean = db.withTransaction {
+        (foods.setBarcode(foodId, code) > 0).also { if (it) foods.releaseBarcode(code, foodId) }
     }
     suspend fun deleteFood(f: FoodEntity) = foods.delete(f)
 
@@ -272,8 +285,16 @@ class NutriRepository(
     suspend fun remember(f: FoodEntity): FoodEntity {
         if (f.id != 0L) return f
         val sid = f.sourceId
-        if (sid != null) foods.bySource(f.source, sid)?.let { return it }
-        return f.copy(id = foods.insert(f))
+        return db.withTransaction {
+            // An Open Food Facts product's id is its barcode: scanning finds it, unless another food has that code.
+            val ownCode = sid?.takeIf { f.source == FoodSource.OFF && it.isNotBlank() && foods.byBarcode(it) == null }
+            val stored = sid?.let { foods.bySource(f.source, it) }
+            when {
+                stored == null -> f.copy(barcode = f.barcode ?: ownCode).let { it.copy(id = foods.insert(it)) }
+                stored.barcode == null && ownCode != null -> { foods.setBarcode(stored.id, ownCode); stored.copy(barcode = ownCode) }
+                else -> stored
+            }
+        }
     }
 
     // ---- Meals ----
