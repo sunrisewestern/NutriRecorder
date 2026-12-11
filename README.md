@@ -23,7 +23,8 @@ An Android app (Kotlin, Jetpack Compose) for recording what you eat every day: c
 - Style (Settings → Home-screen widgets, or long-press a widget → Settings): background (same as app, follow phone, dark, light, black), opacity, ring and button colours, ring style and corners. The launcher may keep its own outer corner rounding.
 
 **Your own foods and meals**
-- Custom foods per 100 g or per serving (with or without a serving weight), with optional barcode so a later scan finds them.
+- Custom foods per 100 g or per serving (with or without a serving weight).
+- Barcodes on any saved food, so scanning the package opens it: a scan that finds nothing can start a new food (label photo or typed values) or be linked to a food you already have, and the food editor adds, changes or removes a food's barcode.
 - Meals / recipes built from foods, online results or typed-in items, with "makes N servings"; log any number of servings in one tap.
 - "Fill in with AI": describe a food (or paste its label) and your AI fills in its values; describe a meal and it adds the ingredients with amounts. Everything stays editable before saving.
 
