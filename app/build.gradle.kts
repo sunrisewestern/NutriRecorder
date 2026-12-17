@@ -16,8 +16,8 @@ android {
         applicationId = "com.nutrirecorder.app"
         minSdk = 29 // Samsung Health Data SDK requires Android 10+
         targetSdk = 36
-        versionCode = 11
-        versionName = "1.0.0"
+        versionCode = 12
+        versionName = "1.1.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // The speech library's native code is ~27 MB per ABI: 64-bit ARM only (phones, and emulators on Apple silicon).
         ndk { abiFilters += setOf("arm64-v8a") }

@@ -37,7 +37,9 @@ An Android app (Kotlin, Jetpack Compose) for recording what you eat every day: c
 
 **Photo → nutrition (AI)**
 - Take a photo or pick one; add notes ("ate half", "cooked in olive oil"); your AI provider returns each food with weight, calories and macros.
-- Review and edit before logging (changing the weight scales the values), log to any meal, or save as a meal. The photo is kept with the diary entries.
+- Up to 4 photos of one meal (other angles, close-ups, the package or its nutrition label) are estimated together, each food once; a nutrition facts table in a photo supplies its printed values.
+- Under each estimated item, chips offer your own foods and meals, else foods from the offline USDA copy (and online on request). An exact match is picked for you; tapping a chip swaps that food in at the same weight, tapping it again goes back to the AI's values. The AI also gives each item an English name, so Chinese items match English foods.
+- Review and edit before logging (changing the weight scales the values), log to any meal, or save as a meal. The first photo is kept with the diary entries.
 
 **Voice input** (the microphone in every AI box)
 - Speech becomes text on the phone. Settings → Voice input downloads the **X-ASR** offline model (one model for English, Mandarin and the two mixed in a sentence, with punctuation; 136 MB download, about 176 MB installed, from the [sherpa-onnx releases](https://github.com/k2-fsa/sherpa-onnx/releases/tag/asr-models), checked against its SHA-256). It runs through [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) with your foods, meals and own words as hotwords. Until it is downloaded, or if you choose so, the phone's own recognizer is used.
@@ -71,11 +73,11 @@ An Android app (Kotlin, Jetpack Compose) for recording what you eat every day: c
 
 **Settings** are grouped (AI, Data, App) with one page per section.
 
-**AI providers (bring your own model)**: same list as Run Analyzer: Anthropic, OpenAI, Gemini, ChatGPT sign-in (Codex), OpenRouter, DeepSeek, Qwen, Kimi, GLM, SiliconFlow, Groq, xAI, Mistral, Ollama / LM Studio on your LAN, or any OpenAI-compatible endpoint. Keys are encrypted with the Android Keystore. Photo estimates and targets can each use their own provider and model (photos need a model that accepts images).
+**AI providers (bring your own model)**: same list as Run Analyzer: Anthropic, OpenAI, Gemini, ChatGPT sign-in (Codex), OpenRouter, DeepSeek, Qwen, Kimi, GLM, SiliconFlow, Groq, xAI, Mistral, Ollama / LM Studio on your LAN, or any OpenAI-compatible endpoint. Keys are encrypted with the Android Keystore. Photo estimates and targets can each use their own provider and model (photos need a model that accepts images). **General instructions** (Settings → AI) go with every AI job, whatever the provider, for example to have answers and food names in Chinese.
 
 ## Privacy
 
-Everything stays on the phone. Data leaves it only when you ask: food searches go to Open Food Facts / USDA, photos and AI questions to your AI provider, synced entries to Health Connect. Open Food Facts receives a generic app name as User-Agent, no personal details. Plain-HTTP endpoints are allowed so local models work; anything sent to an `http://` URL is unencrypted.
+Everything stays on the phone. Data leaves it only when you ask: food searches go to Open Food Facts / USDA, photos and AI questions to your AI provider, synced entries to Health Connect. Voice input with X-ASR stays on the phone (the model itself comes from GitHub); the phone's own recognizer, used until the model is downloaded or when you choose it, may send speech to its maker's servers. Open Food Facts receives a generic app name as User-Agent, no personal details. Plain-HTTP endpoints are allowed so local models work; anything sent to an `http://` URL is unencrypted.
 
 ## Building
 
@@ -86,5 +88,7 @@ Everything stays on the phone. Data leaves it only when you ask: food searches g
 4. Unit tests: `./gradlew testDebugUnitTest`. Compose UI and database tests: `./gradlew connectedDebugAndroidTest` (they use an in-memory database and never touch real data).
 
 Release signing reads the same `HEALTHANALYZER_*` properties from `~/.gradle/gradle.properties` as LiftTracker and Run Analyzer, so all three apps share a key.
+
+The APK holds native code for 64-bit ARM only (`arm64-v8a`; the speech library is about 27 MB per ABI), so it runs on phones and on emulators on Apple silicon, not on x86 emulators.
 
 The launcher icon is drawn by `docs/icons/make_icon.py` (neon apple with a heartbeat, cyan → magenta → orange on dark navy, matching the other two apps).
