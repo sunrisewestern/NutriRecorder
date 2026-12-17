@@ -852,7 +852,7 @@ fun DayTargetDialog(
                                 if (weeklyPlan != null) ", and how this week stands against its budget." else ".",
                             style = MaterialTheme.typography.bodySmall,
                         )
-                        OutlinedTextField(note, { note = it }, placeholder = { Text("e.g. ran 28 km this morning, or rest day") }, modifier = Modifier.fillMaxWidth().testTag("day_ai_note"))
+                        VoiceTextField(note, { note = it }, voiceTag = "day_ai_note_mic", placeholder = { Text("e.g. ran 28 km this morning, or rest day") }, modifier = Modifier.fillMaxWidth().testTag("day_ai_note"))
                         if (ai is DayAiUi.Error) Text(ai.message, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("day_ai_error"))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedButton(onClick = { onAskAi(note) }, modifier = Modifier.testTag("day_ai_ask")) { Text("Ask AI") }

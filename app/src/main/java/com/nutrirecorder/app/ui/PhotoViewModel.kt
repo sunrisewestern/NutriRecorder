@@ -17,12 +17,21 @@ import com.nutrirecorder.app.data.EntrySource
 import com.nutrirecorder.app.data.MealSlot
 import com.nutrirecorder.app.data.NewEntry
 import com.nutrirecorder.app.data.fmt
+import com.nutrirecorder.app.food.FoodMatch
+import com.nutrirecorder.app.food.FoodMatcher
+import com.nutrirecorder.app.food.newEntry
+import com.nutrirecorder.app.food.using
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.time.LocalDate
@@ -35,6 +44,16 @@ sealed class PhotoUi {
     data class Review(val notes: String, val provider: String, val error: String? = null) : PhotoUi()
     data class Error(val message: String) : PhotoUi()
 }
+
+/** What one estimated item may be: saved foods and meals, else database foods. */
+data class ItemMatches(
+    val options: List<FoodMatch> = emptyList(),
+    val online: OnlineSearch = OnlineSearch.NOT_YET,
+    /** How many options the online search added. */
+    val onlineAdded: Int = 0,
+)
+
+enum class OnlineSearch { NOT_YET, SEARCHING, DONE, FAILED }
 
 /** Food photos: stored downscaled (EXIF rotation applied) in files/photos. */
 object Photos {
@@ -85,9 +104,14 @@ object Photos {
 class PhotoViewModel(app: Application, private val saved: SavedStateHandle) : AndroidViewModel(app) {
     private val nutri = app as NutriApp
 
-    /** The normalized photo being estimated. */
-    private val _photo = MutableStateFlow(saved.get<String>(KEY_PHOTO))
-    val photo: StateFlow<String?> = _photo.asStateFlow()
+    /** The normalized photos of the meal being estimated (at most [MAX_AI_PHOTOS]); the first one goes on the diary entries. */
+    private val _photos = MutableStateFlow(saved.get<ArrayList<String>>(KEY_PHOTOS)?.toList().orEmpty())
+    val photos: StateFlow<List<String>> = _photos.asStateFlow()
+
+    /** Photos still being downscaled (an estimate waits for them). Main thread only, like [loadJobs]. */
+    private val _preparing = MutableStateFlow(0)
+    val preparing: StateFlow<Int> = _preparing.asStateFlow()
+    private val loadJobs = mutableSetOf<Job>()
 
     private val _ui = MutableStateFlow<PhotoUi>(PhotoUi.Idle)
     val ui: StateFlow<PhotoUi> = _ui.asStateFlow()
@@ -98,8 +122,13 @@ class PhotoViewModel(app: Application, private val saved: SavedStateHandle) : An
     private val _provider = MutableStateFlow<String?>(null)
     val provider: StateFlow<String?> = _provider.asStateFlow()
 
+    private val _matches = MutableStateFlow<Map<String, ItemMatches>>(emptyMap())
+    /** What each item may be, by [matchKey]: chips under the item. */
+    val matches: StateFlow<Map<String, ItemMatches>> = _matches.asStateFlow()
+    /** Items whose exact match was already picked for the person once (a reverted pick stays reverted). */
+    private val autoPicked = HashSet<String>()
+
     private var job: Job? = null
-    private var loadJob: Job? = null
     private var logJob: Job? = null
 
     init { refreshProvider() }
@@ -110,63 +139,63 @@ class PhotoViewModel(app: Application, private val saved: SavedStateHandle) : An
         }
     }
 
-    /** File the camera app writes into; its path is kept across process death. */
-    fun pendingCaptureFile(): File {
-        val f = Photos.newCaptureFile(getApplication())
-        saved[KEY_PENDING] = f.absolutePath
-        return f
-    }
-
-    fun onCaptured(success: Boolean) {
-        val pending = saved.get<String>(KEY_PENDING)?.let(::File) ?: return
-        saved.remove<String>(KEY_PENDING)
-        load {
-            try {
-                if (success && pending.exists() && pending.length() > 0L) Photos.normalize(getApplication(), Uri.fromFile(pending)) else null
-            } finally {
-                pending.delete()
-            }
-        }
-    }
-
-    fun onPicked(uri: Uri?) {
-        uri ?: return
-        load { Photos.normalize(getApplication(), uri) }
-    }
-
-    /** Runs one photo import at a time; a newer pick or capture replaces an unfinished one. */
-    private fun load(block: suspend () -> File?) {
-        if (logJob?.isActive == true) return // the entries being saved need the current photo
-        loadJob?.cancel()
-        loadJob = viewModelScope.launch {
-            try {
-                block()?.let { setPhoto(it.absolutePath) }
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                _ui.value = PhotoUi.Error(e.message ?: "Couldn't read the photo")
-            }
-        }
-    }
-
-    private fun setPhoto(path: String) {
-        if (logJob?.isActive == true) { File(path).delete(); return }
-        job?.cancel() // an estimate still running belongs to the old photo
-        discardPhotoFile()
-        _photo.value = path
-        saved[KEY_PHOTO] = path
-        _items.value = emptyList()
-        _ui.value = PhotoUi.Idle
+    private fun setPhotos(list: List<String>) {
+        _photos.value = list
+        if (list.isEmpty()) saved.remove<ArrayList<String>>(KEY_PHOTOS) else saved[KEY_PHOTOS] = ArrayList(list)
     }
 
     /**
-     * Estimates the photo following [hint], or without a photo, the food [hint] describes; with [adjust], changes
+     * Adds the camera file or picked image [uri] as one more photo of the meal; [captured] (the camera's full-size
+     * file) is deleted. An estimate already shown stays until the person estimates again.
+     */
+    fun addPhoto(uri: Uri, captured: File?) {
+        if (logJob?.isActive == true || _ui.value is PhotoUi.Analyzing || _photos.value.size + loadJobs.size >= MAX_AI_PHOTOS) {
+            captured?.delete()
+            return
+        }
+        val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
+            val out = Photos.newFile(getApplication())
+            var kept = false
+            try {
+                Photos.normalize(getApplication(), uri, out)
+                if (logJob?.isActive != true) {
+                    setPhotos(_photos.value + out.absolutePath)
+                    kept = true
+                    if (_ui.value is PhotoUi.Error) _ui.value = PhotoUi.Idle
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                showError(e.message ?: "Couldn't read the photo")
+            } finally {
+                if (!kept) out.delete()
+                captured?.delete()
+                loadJobs -= coroutineContext[Job]!!
+                _preparing.value = loadJobs.size
+            }
+        }
+        loadJobs += job
+        _preparing.value = loadJobs.size
+        job.start() // lazy, so it is in [loadJobs] before its body can finish
+    }
+
+    /** Over an estimate the error shows above it; otherwise it replaces the screen's state. */
+    private fun showError(message: String) {
+        _ui.value = (_ui.value as? PhotoUi.Review)?.copy(error = message) ?: PhotoUi.Error(message)
+    }
+
+    private fun cancelLoads() {
+        loadJobs.toList().forEach { it.cancel() }
+    }
+
+    /**
+     * Estimates the photos following [hint], or without photos, the food [hint] describes; with [adjust], changes
      * the current estimate as [hint] asks instead.
      */
     fun analyze(hint: String, adjust: Boolean = false) {
-        if (logJob?.isActive == true) return
-        val path = _photo.value
-        if (path == null && hint.isBlank()) return
+        if (logJob?.isActive == true || loadJobs.isNotEmpty()) return
+        val paths = _photos.value
+        if (paths.isEmpty() && hint.isBlank()) return
         val current = if (adjust) _items.value else emptyList()
         if (adjust && (current.isEmpty() || hint.isBlank())) return
         // A failed or stopped estimate (an adjustment or one from scratch) goes back to the estimate it started
@@ -179,9 +208,9 @@ class PhotoViewModel(app: Application, private val saved: SavedStateHandle) : An
             runCatching {
                 val reply = nutri.ai.complete(
                     AiTask.PHOTO,
-                    NutritionAi.estimateSystem(photo = path != null),
-                    NutritionAi.photoPrompt(hint, current, photo = path != null),
-                    listOfNotNull(path?.let { MediaPart("image/jpeg", File(it)) }),
+                    NutritionAi.estimateSystem(photo = paths.isNotEmpty()),
+                    NutritionAi.photoPrompt(hint, current, photos = paths.size),
+                    paths.map { MediaPart("image/jpeg", File(it)) },
                 ) { chars -> _ui.value = PhotoUi.Analyzing(chars) }
                 reply to NutritionAi.parsePhoto(reply.text)
             }.onSuccess { (reply, estimate) ->
@@ -190,9 +219,33 @@ class PhotoViewModel(app: Application, private val saved: SavedStateHandle) : An
                     _ui.value = before.copy(error = estimate.notes.ifBlank { "The AI's answer had no items; the estimate is unchanged." })
                     return@onSuccess
                 }
-                _items.value = estimate.items
-                _ui.value = if (estimate.items.isEmpty()) PhotoUi.Error(estimate.notes.ifBlank { if (path != null) "No food found in the photo." else "No food found in the description." })
-                else PhotoUi.Review(estimate.notes, reply.providerLabel)
+                // An adjustment keeps the person's picks for the items it leaves in. The AI was given the picked
+                // food's name, so an item is found by that name or the AI's own; undoing still gives the first estimate.
+                val carried = if (adjust) {
+                    _items.value.mapNotNull { item -> item.pick?.let { p -> setOf(FoodMatcher.key(item.name), FoodMatcher.key(p.ai.name)) to p } }.toMutableList()
+                } else {
+                    clearMatches()
+                    mutableListOf()
+                }
+                _items.value = estimate.items.map { item ->
+                    val at = carried.indexOfFirst { FoodMatcher.key(item.name) in it.first }
+                    if (at < 0) item else {
+                        val p = carried.removeAt(at).second
+                        item.using(p.match).copy(pick = p)
+                    }
+                }
+                findMatches(autoPick = true)
+                _ui.value = if (estimate.items.isEmpty()) {
+                    PhotoUi.Error(
+                        estimate.notes.ifBlank {
+                            when (paths.size) {
+                                0 -> "No food found in the description."
+                                1 -> "No food found in the photo."
+                                else -> "No food found in the photos."
+                            }
+                        },
+                    )
+                } else PhotoUi.Review(estimate.notes, reply.providerLabel)
             }.onFailure { e ->
                 if (e is kotlinx.coroutines.CancellationException) throw e
                 reviewBeforeAdjust = null
@@ -204,21 +257,13 @@ class PhotoViewModel(app: Application, private val saved: SavedStateHandle) : An
 
     private var reviewBeforeAdjust: PhotoUi.Review? = null
 
-    /** Drops the photo, so the next estimate goes by the description alone. */
-    fun removePhoto() {
-        if (logJob?.isActive == true) return
-        job?.cancel()
-        loadJob?.cancel()
-        discardPhotoFile()
-        _photo.value = null
-        saved.remove<String>(KEY_PHOTO)
-        // An estimate already made stays (it can be logged without the photo); one in progress is dropped.
-        _ui.value = when (val u = _ui.value) {
-            is PhotoUi.Review -> u
-            is PhotoUi.Analyzing -> reviewBeforeAdjust ?: PhotoUi.Idle
-            else -> PhotoUi.Idle
-        }
-        reviewBeforeAdjust = null
+    /** Drops one photo; without any, the next estimate goes by the description alone. */
+    fun removePhoto(path: String) {
+        if (logJob?.isActive == true || _ui.value is PhotoUi.Analyzing || path !in _photos.value) return
+        discardPhotoFiles(listOf(path))
+        setPhotos(_photos.value - path)
+        // An estimate already made stays (it can be logged without the photo).
+        if (_ui.value is PhotoUi.Error) _ui.value = PhotoUi.Idle
         dropItemsWithoutReview()
     }
 
@@ -234,34 +279,142 @@ class PhotoViewModel(app: Application, private val saved: SavedStateHandle) : An
         if (_ui.value !is PhotoUi.Review) _items.value = emptyList()
     }
 
-    fun setItems(list: List<EstimatedItem>) { _items.value = list }
+    fun setItems(list: List<EstimatedItem>) {
+        _items.value = list
+        findMatches(autoPick = false)
+    }
+
+    /** Uses [match] for item [index] (its values at the item's weight), or the AI's values again for null. */
+    fun pick(index: Int, match: FoodMatch?) {
+        _items.update { list -> list.mapIndexed { i, item -> if (i == index) item.using(match) else item } }
+    }
+
+    /** Bumped when the matches are thrown away: lookups started before must not write. */
+    private var matchGeneration = 0
+    private val matchJobs = ArrayList<Job>()
+    /** Items being looked up now, by [matchKey]. */
+    private val lookingUp = HashSet<String>()
+
+    private fun launchMatchWork(block: suspend kotlinx.coroutines.CoroutineScope.(generation: Int) -> Unit) {
+        val generation = matchGeneration
+        matchJobs.removeAll { it.isCompleted }
+        matchJobs += viewModelScope.launch { block(generation) }
+    }
+
+    /** Adds [options] to item [key]'s matches, keeping what is there (an online search may have finished first). */
+    private fun addOptions(key: String, options: List<FoodMatch>) {
+        _matches.update { m ->
+            val before = m[key]
+            m + (key to (before?.copy(options = (before.options + options).distinctBy { it.key }) ?: ItemMatches(options)))
+        }
+    }
+
+    /**
+     * Looks up saved foods and meals for items not looked up yet, and database foods (offline USDA)
+     * for those with none. With [autoPick], an item's only exact match is picked for the person.
+     */
+    private fun findMatches(autoPick: Boolean) {
+        val wanted = _items.value.map { it.pick?.ai ?: it }.distinctBy(::matchKey)
+            .filter { matchKey(it) !in _matches.value && matchKey(it) !in lookingUp }
+        if (wanted.isEmpty()) return
+        lookingUp += wanted.map(::matchKey)
+        launchMatchWork { generation ->
+            try {
+                val db = nutri.database
+                val foods = db.foodDao().observeAll().first()
+                val itemsByMeal = db.mealDao().observeAllItems().first().groupBy { it.mealId }
+                val meals = db.mealDao().observeMeals().first().map { com.nutrirecorder.app.data.MealWithItems(it, itemsByMeal[it.id].orEmpty()) }
+                val mine = withContext(Dispatchers.Default) {
+                    wanted.associate { matchKey(it) to FoodMatcher.mine(listOf(it.name, it.searchName), foods, meals) }
+                }
+                if (generation != matchGeneration) return@launchMatchWork
+                mine.forEach { (key, options) -> addOptions(key, options) }
+                if (autoPick) {
+                    // Every item with this name and only one exact match gets it, once: a pick undone stays undone.
+                    val picks = mine.filterKeys { it !in autoPicked }.mapNotNull { (key, options) -> FoodMatcher.autoPick(options)?.let { key to it } }.toMap()
+                    autoPicked += picks.keys
+                    if (picks.isNotEmpty()) {
+                        _items.update { list -> list.map { item -> picks[matchKey(item)]?.takeIf { item.pick == null }?.let { item.using(it) } ?: item } }
+                    }
+                }
+                // Nothing of the person's own: the offline USDA copy (English names only).
+                for (item in wanted.filter { mine[matchKey(it)].isNullOrEmpty() }) {
+                    val hits = attempt { nutri.usdaOffline.search(item.searchName.ifBlank { item.name }, limit = 2) }.getOrDefault(emptyList())
+                    if (generation != matchGeneration) return@launchMatchWork
+                    if (hits.isNotEmpty()) addOptions(matchKey(item), hits.map { FoodMatch.Database(it) })
+                }
+            } finally {
+                if (generation == matchGeneration) lookingUp -= wanted.map(::matchKey).toSet()
+            }
+        }
+    }
+
+    /** Searches Open Food Facts and USDA online for item [index] and offers what they find. */
+    fun searchOnline(index: Int) {
+        val item = _items.value.getOrNull(index)?.let { it.pick?.ai ?: it } ?: return
+        val key = matchKey(item)
+        if (_matches.value[key]?.online == OnlineSearch.SEARCHING) return
+        _matches.update { m -> m + (key to (m[key] ?: ItemMatches()).copy(online = OnlineSearch.SEARCHING)) }
+        launchMatchWork { generation ->
+            val query = item.searchName.ifBlank { item.name }
+            // A few of each is plenty for chips (Open Food Facts looks up each result without values).
+            val off = async { attempt { nutri.openFoodFacts.search(query, limit = 4) } }
+            val usda = async { attempt { nutri.usda.search(query, pageSize = 4) } }
+            val results = listOf(usda.await(), off.await())
+            if (generation != matchGeneration) return@launchMatchWork
+            val hits = results.flatMap { r -> r.getOrDefault(emptyList()).take(2) }
+            _matches.update { m ->
+                val before = m[key] ?: ItemMatches()
+                val options = (before.options + hits.map { FoodMatch.Database(it) }).distinctBy { it.key }
+                val state = if (results.all { it.isFailure }) OnlineSearch.FAILED else OnlineSearch.DONE
+                m + (key to ItemMatches(options, state, options.size - before.options.size))
+            }
+        }
+    }
+
+    /** [block]'s result, or its failure (a timeout of 30 s too); cancelling the caller still cancels it. */
+    private suspend fun <T> attempt(block: suspend () -> T): Result<T> = try {
+        Result.success(withTimeout(30_000) { block() })
+    } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
+        Result.failure(e)
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Result.failure(e)
+    }
 
     fun log(day: LocalDate, slot: MealSlot, onDone: () -> Unit) {
         val list = _items.value
         if (list.isEmpty() || logJob?.isActive == true) return
-        val path = _photo.value
+        val paths = _photos.value
         job?.cancel() // an estimate finishing now would replace what is being logged
-        loadJob?.cancel()
+        cancelLoads()
         reviewBeforeAdjust = null
         logJob = viewModelScope.launch {
             try {
                 nutri.repository.log(
                     day, slot,
                     list.map {
-                        NewEntry(
+                        val pick = it.pick
+                        if (pick != null) {
+                            // A database food joins My foods, like one logged from search.
+                            val stored = (pick.match as? FoodMatch.Database)?.let { m -> nutri.repository.remember(m.hit.toEntity()) }
+                            pick.newEntry(it, stored, paths.firstOrNull())
+                        } else NewEntry(
                             name = it.name,
                             nutrients = it.nutrients,
                             amountLabel = it.grams?.let { g -> "${fmt(g)} g (AI estimate)" } ?: "AI estimate",
                             grams = it.grams,
                             source = EntrySource.PHOTO,
-                            photoPath = path,
+                            photoPath = paths.firstOrNull(),
                         )
                     },
                 )
-                // The photo now belongs to the diary entries.
-                _photo.value = null
-                saved.remove<String>(KEY_PHOTO)
+                // The first photo now belongs to the diary entries; the others were only for the estimate.
+                discardPhotoFiles(paths.drop(1))
+                setPhotos(emptyList())
                 _items.value = emptyList()
+                clearMatches()
                 _ui.value = PhotoUi.Idle
                 onDone()
             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -275,14 +428,17 @@ class PhotoViewModel(app: Application, private val saved: SavedStateHandle) : An
     fun saveAsMeal(name: String) {
         val list = _items.value
         if (list.isEmpty()) return
-        val photo = _photo.value
+        val photo = _photos.value.firstOrNull()
         saveMealJob = viewModelScope.launch {
             // The meal gets its own small copy: the photo itself belongs to the diary (or is discarded).
             val thumb = photo?.let { p -> runCatching { Photos.thumbnail(getApplication(), Uri.fromFile(File(p))) }.getOrNull() }
             nutri.repository.saveMeal(
                 com.nutrirecorder.app.data.MealEntity(name = name.ifBlank { "Photo meal" }, photoPath = thumb),
                 list.mapIndexed { i, it ->
-                    com.nutrirecorder.app.data.MealItemEntity(mealId = 0, position = i, name = it.name, amountLabel = it.grams?.let { g -> "${fmt(g)} g" }.orEmpty(), grams = it.grams, nutrients = it.nutrients)
+                    com.nutrirecorder.app.data.MealItemEntity(
+                        mealId = 0, position = i, name = it.name, amountLabel = it.grams?.let { g -> "${fmt(g)} g" }.orEmpty(), grams = it.grams, nutrients = it.nutrients,
+                        foodId = (it.pick?.match as? FoodMatch.Mine)?.food?.id,
+                    )
                 },
             )
         }
@@ -290,33 +446,44 @@ class PhotoViewModel(app: Application, private val saved: SavedStateHandle) : An
 
     private var saveMealJob: Job? = null
 
-    /** Leaving without logging: the photo isn't needed. */
+    /** Leaving without logging: the photos aren't needed. */
     fun discard() {
         if (logJob?.isActive == true) return // the entries being saved need the photo
         job?.cancel()
-        loadJob?.cancel()
-        discardPhotoFile()
-        _photo.value = null
-        saved.remove<String>(KEY_PHOTO)
+        cancelLoads()
+        discardPhotoFiles(_photos.value)
+        setPhotos(emptyList())
         _items.value = emptyList()
+        clearMatches()
         _ui.value = PhotoUi.Idle
     }
 
+    private fun clearMatches() {
+        matchGeneration++
+        matchJobs.forEach { it.cancel() }
+        matchJobs.clear()
+        lookingUp.clear()
+        _matches.value = emptyMap()
+        autoPicked.clear()
+    }
+
     /**
-     * Deletes the current photo unless a diary entry uses it. Runs in the app scope on IO, so it
-     * still finishes when the screen (and this view model's scope) goes away.
+     * Deletes [paths] unless a diary entry uses them. Runs in the app scope on IO, so it still finishes when
+     * the screen (and this view model's scope) goes away.
      */
-    private fun discardPhotoFile() {
-        val path = _photo.value ?: return
-        val savingMeal = saveMealJob // still making the meal's thumbnail from this photo
+    private fun discardPhotoFiles(paths: List<String>) {
+        if (paths.isEmpty()) return
+        val savingMeal = saveMealJob // may still be making the meal's thumbnail from the first photo
         nutri.appScope.launch(Dispatchers.IO) {
             savingMeal?.join()
-            if (nutri.database.entryDao().countWithPhoto(path) == 0) File(path).delete()
+            paths.forEach { if (nutri.database.entryDao().countWithPhoto(it) == 0) File(it).delete() }
         }
     }
 
     companion object {
-        private const val KEY_PHOTO = "photo"
-        private const val KEY_PENDING = "pending_capture"
+        private const val KEY_PHOTOS = "photos"
+
+        /** Which matches belong to an item: the AI's name and English name (a pick keeps the AI's). */
+        fun matchKey(item: EstimatedItem): String = (item.pick?.ai ?: item).let { "${it.name}\u0000${it.searchName}" }
     }
 }

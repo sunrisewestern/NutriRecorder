@@ -168,6 +168,23 @@ class NutritionAiTest {
         assertTrue("never once per photo" in meal)
     }
 
+    @Test fun severalPhotosOfOneMealAreEstimatedOnce() {
+        val one = NutritionAi.photoPrompt("ate half")
+        assertTrue(one.startsWith("Estimate every distinct food or drink in this photo."))
+        assertTrue("trust them over the photo): ate half" in one)
+        assertFalse("never once per photo" in one)
+        val three = NutritionAi.photoPrompt("ate half", photos = 3)
+        assertTrue(three.startsWith("Estimate every distinct food or drink in these 3 photos."))
+        assertTrue("trust them over the photos): ate half" in three)
+        assertTrue("never once per photo" in three)
+        assertTrue("nutrition facts table" in three)
+        assertTrue("If there is no food in the 3 photos" in three)
+        val adjust = NutritionAi.photoPrompt("no rice", listOf(EstimatedItem("rice", 150.0, Nutrients(195.0, 4.0, 42.0, 0.4))), photos = 2)
+        assertTrue(adjust.startsWith("You estimated these 2 photos before."))
+        assertTrue("trust it over the photos): no rice" in adjust)
+        assertTrue("never once per photo" in adjust)
+    }
+
     @Test fun adjustingAFoodSendsItsCurrentValues() {
         val now = FoodSuggestion("Banana bread", "", true, "1 slice", 60.0, Nutrients(326.0, 4.3, 54.6, 10.5, fiber = 1.1), "")
         val prompt = NutritionAi.foodPrompt("make it per slice", per100g = true, current = now)
@@ -262,12 +279,12 @@ class NutritionAiTest {
     }
 
     @Test fun descriptionPromptEstimatesWithoutAPhoto() {
-        val prompt = NutritionAi.photoPrompt("two eggs and toast with butter", photo = false)
+        val prompt = NutritionAi.photoPrompt("two eggs and toast with butter", photos = 0)
         assertTrue("description of what the person ate: two eggs and toast with butter" in prompt)
         assertFalse("photo" in prompt)
         assertTrue("photo" in NutritionAi.estimateSystem(true))
         assertFalse("photo" in NutritionAi.estimateSystem(false))
-        val adjust = NutritionAi.photoPrompt("no butter", listOf(EstimatedItem("toast", 40.0, Nutrients(110.0, 4.0, 20.0, 1.5))), photo = false)
+        val adjust = NutritionAi.photoPrompt("no butter", listOf(EstimatedItem("toast", 40.0, Nutrients(110.0, 4.0, 20.0, 1.5))), photos = 0)
         assertTrue("\"name\":\"toast\"" in adjust)
         assertTrue("The person's request (follow it): no butter" in adjust)
         assertFalse("photo" in adjust)

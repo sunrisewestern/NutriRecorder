@@ -31,7 +31,7 @@ class AiService(private val context: Context, private val dao: ProviderDao) {
     /** Sends one user turn (with optional images) and returns the whole answer. */
     suspend fun complete(task: AiTask, system: String, user: String, media: List<MediaPart> = emptyList(), onProgress: (Int) -> Unit = {}): Reply {
         val p = providerFor(task) ?: throw LlmException("Add an AI provider in Settings → AI first.")
-        val sys = listOf(system, p.extraSystem).filter { it.isNotBlank() }.joinToString("\n\n")
+        val sys = GeneralPrompt.compose(system, GeneralPrompt.load(context), p.extraSystem)
         val out = StringBuilder()
         LlmClients.forProtocol(p.protocol)
             .chat(config(p), sys, listOf(ChatTurn(ChatTurn.USER, user, media)))

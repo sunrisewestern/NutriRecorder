@@ -19,6 +19,8 @@ android {
         versionCode = 11
         versionName = "1.0.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        // The speech library's native code is ~27 MB per ABI: 64-bit ARM only (phones, and emulators on Apple silicon).
+        ndk { abiFilters += setOf("arm64-v8a") }
     }
 
     // Release signing: same key as LiftTracker and Run Analyzer. The keystore and passwords live in
@@ -65,6 +67,8 @@ android {
     }
     packaging {
         resources.excludes += setOf("META-INF/INDEX.LIST", "META-INF/DEPENDENCIES", "META-INF/*.kotlin_module")
+        // sherpa-onnx's JNI library needs only onnxruntime; its C and C++ API libraries are for native callers.
+        jniLibs.excludes += setOf("**/libsherpa-onnx-c-api.so", "**/libsherpa-onnx-cxx-api.so")
     }
 }
 
@@ -81,9 +85,22 @@ if (!samsungSdk.exists()) {
     )
 }
 
+// sherpa-onnx (speech recognition for the offline X-ASR model) isn't on Maven Central.
+val sherpaOnnx = file("libs/sherpa-onnx-1.13.8.aar")
+if (!sherpaOnnx.exists()) {
+    throw GradleException(
+        "Missing ${sherpaOnnx.relativeTo(rootDir)}. Download sherpa-onnx-1.13.8.aar from " +
+            "https://github.com/k2-fsa/sherpa-onnx/releases/tag/v1.13.8 (SHA-256 633c2432…bd96) into app/libs/.",
+    )
+}
+
 dependencies {
     // Samsung Health Data SDK (downloaded manually from developer.samsung.com)
     implementation(files("libs/samsung-health-data-api-1.1.0.aar"))
+    // Offline speech recognition (the model itself is downloaded in the app, Settings → Voice input).
+    implementation(files("libs/sherpa-onnx-1.13.8.aar"))
+    // Unpacks the downloaded model (.tar.bz2).
+    implementation("org.apache.commons:commons-compress:1.28.0")
     implementation("com.google.code.gson:gson:2.11.0") // required by the SDK and the AI clients
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.9.0")

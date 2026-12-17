@@ -8,6 +8,7 @@ import com.nutrirecorder.app.ai.AiProviderEntity
 import com.nutrirecorder.app.ai.AiTask
 import com.nutrirecorder.app.ai.ChatTurn
 import com.nutrirecorder.app.ai.CodexAuth
+import com.nutrirecorder.app.ai.GeneralPrompt
 import com.nutrirecorder.app.ai.KeyCipher
 import com.nutrirecorder.app.ai.LlmClients
 import com.nutrirecorder.app.ai.LlmConfig
@@ -17,6 +18,10 @@ import com.nutrirecorder.app.ai.TaskModels
 import com.nutrirecorder.app.ai.ThinkingLevel
 import com.nutrirecorder.app.health.HealthConnectManager
 import com.nutrirecorder.app.ui.theme.ThemeConfig
+import com.nutrirecorder.app.voice.OfflineSpeech
+import com.nutrirecorder.app.voice.VoiceDictionary
+import com.nutrirecorder.app.voice.VoiceLanguage
+import com.nutrirecorder.app.voice.VoiceSettings
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -88,6 +93,24 @@ class SettingsViewModel(app: Application) : AndroidViewModel(app) {
     private val _usdaKey = MutableStateFlow(prefs.usdaApiKey)
     val usdaKey: StateFlow<String> = _usdaKey.asStateFlow()
 
+    private val _generalPrompt = MutableStateFlow(GeneralPrompt.load(app))
+    /** The user's instructions for every AI job. */
+    val generalPrompt: StateFlow<String> = _generalPrompt.asStateFlow()
+
+    private val _voice = MutableStateFlow(VoiceSettings.load(app))
+    val voice: StateFlow<VoiceSettings> = _voice.asStateFlow()
+    private val _offlineSpeech = MutableStateFlow<OfflineSpeechUi>(OfflineSpeechUi.Checking)
+    val offlineSpeech: StateFlow<OfflineSpeechUi> = _offlineSpeech.asStateFlow()
+    private val _speechDownload = MutableStateFlow<String?>(null)
+    /** Progress or outcome of the last offline speech download. */
+    val speechDownload: StateFlow<String?> = _speechDownload.asStateFlow()
+    /** The offline X-ASR model: missing, downloading or installed. */
+    val speechModel: StateFlow<com.nutrirecorder.app.voice.SpeechModels.State> = nutri.speechModels.state
+    val speechModelSize: String get() = nutri.speechModels.sizeText
+    private val _dictionarySize = MutableStateFlow<Int?>(null)
+    /** How many words voice input knows (own words, foods and meals). */
+    val dictionarySize: StateFlow<Int?> = _dictionarySize.asStateFlow()
+
     private val _status = MutableStateFlow<String?>(null)
     /** Result of the last test / model fetch, shown in the provider editor. */
     val status: StateFlow<String?> = _status.asStateFlow()
@@ -106,6 +129,9 @@ class SettingsViewModel(app: Application) : AndroidViewModel(app) {
         _widgetStyle.value = com.nutrirecorder.app.widget.WidgetStyle.load(getApplication())
         com.nutrirecorder.app.widget.WidgetRefresher.refreshAsync(nutri)
         _usdaKey.value = prefs.usdaApiKey
+        _generalPrompt.value = GeneralPrompt.load(getApplication())
+        _voice.value = VoiceSettings.load(getApplication())
+        refreshDictionary()
         _providerModels.value = emptyMap()
         refreshHc()
     }
@@ -279,4 +305,68 @@ class SettingsViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---- Food databases ----
     fun setUsdaKey(k: String) { prefs.usdaApiKey = k; _usdaKey.value = k }
+
+    // ---- AI: general instructions ----
+    fun setGeneralPrompt(text: String) {
+        GeneralPrompt.save(getApplication(), text)
+        _generalPrompt.value = GeneralPrompt.load(getApplication())
+    }
+
+    // ---- AI: voice input ----
+    fun setVoice(s: VoiceSettings) {
+        VoiceSettings.save(getApplication(), s)
+        _voice.value = s
+        refreshDictionary()
+    }
+
+    fun downloadSpeechModel() = nutri.speechModels.download()
+    fun cancelSpeechModel() = nutri.speechModels.cancel()
+    fun deleteSpeechModel() = nutri.speechModels.delete()
+
+    private var dictionaryJob: Job? = null
+
+    fun refreshDictionary() {
+        dictionaryJob?.cancel()
+        dictionaryJob = viewModelScope.launch {
+            _dictionarySize.value = VoiceDictionary.load(nutri, _voice.value).terms.size
+        }
+    }
+
+    fun refreshOfflineSpeech() = viewModelScope.launch {
+        val status = OfflineSpeech.status(getApplication(), VoiceLanguage.offlineTags())
+        _offlineSpeech.value = if (status == null) OfflineSpeechUi.NotReported else OfflineSpeechUi.Known(status)
+    }
+
+    private val _downloadingSpeech = MutableStateFlow(false)
+    /** An offline speech download is being asked for or waited on. */
+    val downloadingSpeech: StateFlow<Boolean> = _downloadingSpeech.asStateFlow()
+
+    fun downloadOfflineSpeech(tag: String) {
+        if (_downloadingSpeech.value) return
+        _downloadingSpeech.value = true
+        viewModelScope.launch {
+            try { download(tag) } finally { _downloadingSpeech.value = false }
+        }
+    }
+
+    private suspend fun download(tag: String) {
+        val name = OfflineSpeech.languageName(tag)
+        _speechDownload.value = "Asking the recognizer to download $name…"
+        val result = OfflineSpeech.download(getApplication(), tag) { percent -> _speechDownload.value = "Downloading $name… $percent %" }
+        _speechDownload.value = when (result) {
+            OfflineSpeech.Download.DONE -> "$name is ready offline."
+            OfflineSpeech.Download.SCHEDULED -> "$name will download later (e.g. on Wi-Fi)."
+            OfflineSpeech.Download.STARTED -> "$name download started; check back in a minute."
+            OfflineSpeech.Download.FAILED -> "The recognizer couldn't download $name. Try Settings → Google → Speech on the phone."
+        }
+        refreshOfflineSpeech()
+    }
+}
+
+/** What the on-device recognizer says about its languages. */
+sealed class OfflineSpeechUi {
+    data object Checking : OfflineSpeechUi()
+    /** No on-device recognizer that reports languages (or Android 12 and older). */
+    data object NotReported : OfflineSpeechUi()
+    data class Known(val states: Map<String, OfflineSpeech.State>) : OfflineSpeechUi()
 }

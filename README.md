@@ -39,6 +39,11 @@ An Android app (Kotlin, Jetpack Compose) for recording what you eat every day: c
 - Take a photo or pick one; add notes ("ate half", "cooked in olive oil"); your AI provider returns each food with weight, calories and macros.
 - Review and edit before logging (changing the weight scales the values), log to any meal, or save as a meal. The photo is kept with the diary entries.
 
+**Voice input** (the microphone in every AI box)
+- Speech becomes text on the phone. Settings → Voice input downloads the **X-ASR** offline model (one model for English, Mandarin and the two mixed in a sentence, with punctuation; 136 MB download, about 176 MB installed, from the [sherpa-onnx releases](https://github.com/k2-fsa/sherpa-onnx/releases/tag/asr-models), checked against its SHA-256). It runs through [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) with your foods, meals and own words as hotwords. Until it is downloaded, or if you choose so, the phone's own recognizer is used.
+- Mis-heard food names are fixed afterwards from the same dictionary (艳麦粥 → 燕麦粥, "oat meal" → oatmeal). This also covers rare characters the model can't write at all: X-ASR has no 蛳, so it hears 螺丝粉 and the dictionary turns it into your 螺蛳粉.
+- X-ASR is Apache 2.0, Silero VAD (which splits speech at pauses) MIT.
+
 **Targets and profile**
 - Set targets yourself, use the calculator (Mifflin-St Jeor or Katch-McArdle × activity, goal rate × 7700 kcal/kg with safety caps; protein by training type on a reference weight; fat floor; fibre 14 g/1000 kcal), or ask your AI, which sees your profile, the last 4 weeks of training and the calculator estimate, and explains its numbers.
 - Targets keep their history, so past days are judged against the targets that applied then.
@@ -76,6 +81,7 @@ Everything stays on the phone. Data leaves it only when you ask: food searches g
 
 1. Android Studio (JDK 17, SDK 36). Same toolchain as Run Analyzer (AGP 9.5, Kotlin 2.2, Gradle 9.6).
 2. **Samsung Health Data SDK** isn't in the repository. Copy `samsung-health-data-api-1.1.0.aar` (from [developer.samsung.com/health/data](https://developer.samsung.com/health/data), or from Run Analyzer's `app/libs/`) into `app/libs/`.
+   **sherpa-onnx** (offline speech recognition) isn't either: download `sherpa-onnx-1.13.8.aar` from the [v1.13.8 release](https://github.com/k2-fsa/sherpa-onnx/releases/tag/v1.13.8) (SHA-256 `633c24321e06b1fe79feafa03ea16cbc0f8a286641e2da3559bac91bdb13bd96`) into `app/libs/`. The speech model itself isn't bundled; the app downloads it in Settings → Voice input.
 3. `./gradlew installDebug` (debug builds install as `com.nutrirecorder.app.dev` next to a release build).
 4. Unit tests: `./gradlew testDebugUnitTest`. Compose UI and database tests: `./gradlew connectedDebugAndroidTest` (they use an in-memory database and never touch real data).
 

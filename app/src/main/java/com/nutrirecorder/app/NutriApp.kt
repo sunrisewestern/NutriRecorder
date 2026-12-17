@@ -54,10 +54,54 @@ class NutriApp : Application() {
 
     /** Instrumented tests answer Open Food Facts lookups themselves (null goes back to the real one). */
     fun useOpenFoodFactsForTests(client: OpenFoodFactsClient?) { testOpenFoodFacts = client }
+
+    @Volatile private var testVoiceEngine: (() -> com.nutrirecorder.app.voice.VoiceEngine)? = null
+    /**
+     * A new speech-to-text engine for one text field: the X-ASR model once it is downloaded (unless
+     * the phone's recognizer is chosen in Settings → Voice input), else the phone's recognizer.
+     */
+    fun newVoiceEngine(): com.nutrirecorder.app.voice.VoiceEngine = testVoiceEngine?.invoke() ?: com.nutrirecorder.app.voice.ChoosingVoiceEngine {
+        if (chosenSpeechEngine() == com.nutrirecorder.app.voice.VoiceEngineChoice.XASR) {
+            com.nutrirecorder.app.voice.XAsrVoiceEngine(speechModels.dir)
+        } else {
+            com.nutrirecorder.app.voice.SystemVoiceEngine(this)
+        }
+    }
+
+    /** The recognizer dictation uses now: X-ASR when it is chosen and downloaded. */
+    fun chosenSpeechEngine(): com.nutrirecorder.app.voice.VoiceEngineChoice =
+        if (com.nutrirecorder.app.voice.VoiceSettings.load(this).engine == com.nutrirecorder.app.voice.VoiceEngineChoice.XASR && speechModels.isInstalled()) {
+            com.nutrirecorder.app.voice.VoiceEngineChoice.XASR
+        } else {
+            com.nutrirecorder.app.voice.VoiceEngineChoice.PHONE
+        }
+
+    private val defaultSpeechModels by lazy {
+        com.nutrirecorder.app.voice.SpeechModels(
+            root = java.io.File(filesDir, "speech"),
+            downloads = java.io.File(noBackupFilesDir, "speech-download"),
+            scope = appScope,
+            onRemoved = { com.nutrirecorder.app.voice.XAsrRuntime.releaseForRemoval() },
+        )
+    }
+    @Volatile private var testSpeechModels: com.nutrirecorder.app.voice.SpeechModels? = null
+    /** Downloads and holds the offline speech model. */
+    val speechModels: com.nutrirecorder.app.voice.SpeechModels get() = testSpeechModels ?: defaultSpeechModels
+    /** Instrumented tests download their own model into their own folder (null goes back to the real one). */
+    fun useSpeechModelsForTests(models: com.nutrirecorder.app.voice.SpeechModels?) { testSpeechModels = models }
+    /** Instrumented tests speak through their own engine (null goes back to the phone's). */
+    fun useVoiceEngineForTests(factory: (() -> com.nutrirecorder.app.voice.VoiceEngine)?) { testVoiceEngine = factory }
     val usda by lazy { UsdaClient({ prefs.usdaApiKey }) }
     val usdaOffline by lazy { com.nutrirecorder.app.food.UsdaOffline.create(this) }
 
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        // The speech model takes about 0.6 GB: not kept for a later dictation once the app is out of sight.
+        @Suppress("DEPRECATION")
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) com.nutrirecorder.app.voice.XAsrRuntime.trim()
+    }
 
     override fun onCreate() {
         super.onCreate()

@@ -273,7 +273,7 @@ private fun ProfileCard(p: Profile, onChange: (Profile) -> Unit, onImport: (from
         if (p.goal != Goal.MAINTAIN) {
             NumberField("Rate", rate, { rate = it; it.toAmount()?.let { r -> onChange(p.copy(rateKgPerWeek = r.coerceIn(0.0, 1.5))) } }, Modifier.fillMaxWidth(), "kg / week", testTag = "rate")
         }
-        OutlinedTextField(notes, { notes = it; onChange(p.copy(notes = it)) }, label = { Text("Notes for the AI (diet, schedule, injuries…)") }, modifier = Modifier.fillMaxWidth())
+        VoiceTextField(notes, { notes = it; onChange(p.copy(notes = it)) }, voiceTag = "profile_notes_mic", label = { Text("Notes for the AI (diet, schedule, injuries…)") }, modifier = Modifier.fillMaxWidth())
     }
 }
 
@@ -400,7 +400,7 @@ fun AiTargetsDialog(state: AiTargetsUi, onAsk: (String) -> Unit, onApply: (com.n
                 when (state) {
                     AiTargetsUi.Idle, is AiTargetsUi.Error -> {
                         Text("Your profile, the last 4 weeks of training from your connected sources and the calculator estimate are sent to your AI provider.", style = MaterialTheme.typography.bodySmall)
-                        OutlinedTextField(request, { request = it }, label = { Text("Anything specific? (optional)") }, placeholder = { Text("e.g. cut 4 kg before June, keep strength") }, modifier = Modifier.fillMaxWidth().testTag("ai_request"))
+                        VoiceTextField(request, { request = it }, voiceTag = "ai_request_mic", label = { Text("Anything specific? (optional)") }, placeholder = { Text("e.g. cut 4 kg before June, keep strength") }, modifier = Modifier.fillMaxWidth().testTag("ai_request"))
                         if (state is AiTargetsUi.Error) Text(state.message, color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("ai_error"))
                     }
                     is AiTargetsUi.Loading -> {
@@ -481,8 +481,9 @@ fun WeekdayPlanDialog(
                         OutlinedButton(onClick = { plan = ai.suggestion.plan }, modifier = Modifier.testTag("weekday_ai_use")) { Text("Use this plan") }
                     }
                     else -> {
-                        OutlinedTextField(
+                        VoiceTextField(
                             request, { request = it },
+                            voiceTag = "weekday_ai_mic",
                             placeholder = { Text("e.g. Sunday is my long run day, Monday rest") },
                             modifier = Modifier.fillMaxWidth().testTag("weekday_ai_request"),
                         )

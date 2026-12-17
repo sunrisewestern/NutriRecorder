@@ -1,9 +1,6 @@
 package com.nutrirecorder.app.ui
 
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -24,6 +21,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -48,12 +46,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nutrirecorder.app.ai.EstimatedItem
 import com.nutrirecorder.app.ai.NutritionAi
@@ -61,22 +57,25 @@ import com.nutrirecorder.app.data.MealSlot
 import com.nutrirecorder.app.data.Nutrients
 import com.nutrirecorder.app.data.fmt
 import com.nutrirecorder.app.data.fmtKcal
+import com.nutrirecorder.app.food.FoodMatch
+import com.nutrirecorder.app.food.matchGrams
 import java.time.LocalDate
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PhotoScreen(vm: PhotoViewModel, day: LocalDate, slot: MealSlot, onClose: () -> Unit, onOpenAiSettings: () -> Unit) {
-    val context = LocalContext.current
-    val photo by vm.photo.collectAsStateWithLifecycle()
+    val photos by vm.photos.collectAsStateWithLifecycle()
+    val preparing by vm.preparing.collectAsStateWithLifecycle()
+    val hasPhotos = photos.isNotEmpty() || preparing > 0
     val ui by vm.ui.collectAsStateWithLifecycle()
     val items by vm.items.collectAsStateWithLifecycle()
     val provider by vm.provider.collectAsStateWithLifecycle()
+    val matches by vm.matches.collectAsStateWithLifecycle()
     var hint by rememberSaveable { mutableStateOf("") }
     var chosenSlot by rememberSaveable { mutableStateOf(slot) }
     var saveMeal by remember { mutableStateOf(false) }
 
-    val takePicture = rememberLauncherForActivityResult(BackCameraTakePicture()) { ok -> vm.onCaptured(ok) }
-    val pickPhoto = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri -> vm.onPicked(uri) }
+    val source = rememberPhotoSource(vm::addPhoto)
 
     fun close() { vm.discard(); onClose() }
     BackHandler { close() }
@@ -99,15 +98,16 @@ fun PhotoScreen(vm: PhotoViewModel, day: LocalDate, slot: MealSlot, onClose: () 
                     Text("Using $provider", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.testTag("photo_provider"))
                 }
             }
-            // Without a photo the text is the description of the food; with one, instructions for the estimate.
+            // Without photos the text is the description of the food; with them, instructions for the estimate.
             // Either way it can be typed first and goes with the first estimate.
             if (items.isEmpty()) item {
-                OutlinedTextField(
+                VoiceTextField(
                     hint, { hint = it },
-                    label = { Text(if (photo == null) "Describe what you ate, or add a photo" else "Instructions for the AI (optional)") },
+                    voiceTag = "photo_hint_mic",
+                    label = { Text(if (!hasPhotos) "Describe what you ate, or add photos" else "Instructions for the AI (optional)") },
                     placeholder = {
                         Text(
-                            if (photo == null) "e.g. two scrambled eggs with butter, a slice of sourdough toast and a latte"
+                            if (!hasPhotos) "e.g. two scrambled eggs with butter, a slice of sourdough toast and a latte"
                             else "e.g. large bowl, cooked in olive oil, I ate half, ignore the drink",
                         )
                     },
@@ -115,31 +115,35 @@ fun PhotoScreen(vm: PhotoViewModel, day: LocalDate, slot: MealSlot, onClose: () 
                     modifier = Modifier.fillMaxWidth().testTag("photo_hint"),
                 )
             }
+            // Up to MAX_AI_PHOTOS photos of the same meal: other angles, close-ups, its packaging or label.
             item {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = {
-                        val file = vm.pendingCaptureFile()
-                        val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", file)
-                        takePicture.launch(uri)
-                    }, modifier = Modifier.weight(1f).testTag("take_photo")) { Text(if (photo == null) "Take photo" else "Retake") }
-                    OutlinedButton(
-                        onClick = { pickPhoto.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
-                        modifier = Modifier.weight(1f).testTag("pick_photo"),
-                    ) { Text("From gallery") }
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    PhotoPicker(
+                        PhotoAttachments(photos, preparing, vm::addPhoto, vm::removePhoto),
+                        source,
+                        tag = "estimate",
+                        enabled = ui !is PhotoUi.Analyzing,
+                        primaryTake = true,
+                    )
+                    if (photos.size == 1 && ui !is PhotoUi.Analyzing) Text(
+                        "Add more photos of the same meal (another angle, the packaging or its label) for a better estimate.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             }
-            photo?.let { path ->
-                item { PhotoPreview(path) }
-                if (ui !is PhotoUi.Analyzing) item {
-                    TextButton(onClick = vm::removePhoto, modifier = Modifier.testTag("remove_photo")) { Icon(Icons.Filled.Clear, null); Text("Remove photo") }
-                }
-            }
-            // A photo, a description, or both.
-            if (ui !is PhotoUi.Analyzing && (photo != null || items.isEmpty())) {
+            // Photos, a description, or both.
+            if (ui !is PhotoUi.Analyzing && (hasPhotos || items.isEmpty())) {
                 item {
-                    val ready = provider != null && (photo != null || hint.isNotBlank())
+                    val ready = provider != null && (photos.isNotEmpty() || hint.isNotBlank()) && preparing == 0
                     if (items.isEmpty()) Button(onClick = { vm.analyze(hint) }, enabled = ready, modifier = Modifier.fillMaxWidth().testTag("analyze")) {
-                        Text(if (photo == null) "Estimate from description" else "Estimate nutrition")
+                        Text(
+                            when {
+                                photos.size > 1 -> "Estimate from ${photos.size} photos"
+                                photos.isEmpty() && preparing == 0 -> "Estimate from description"
+                                else -> "Estimate nutrition"
+                            },
+                        )
                     } else OutlinedButton(onClick = { vm.analyze(hint) }, enabled = ready, modifier = Modifier.fillMaxWidth().testTag("analyze")) {
                         Text("Estimate again from scratch")
                     }
@@ -149,7 +153,7 @@ fun PhotoScreen(vm: PhotoViewModel, day: LocalDate, slot: MealSlot, onClose: () 
                 is PhotoUi.Analyzing -> item {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         LinearProgressIndicator(Modifier.fillMaxWidth())
-                        Text(if (s.chars == 0) (if (photo != null) "Looking at your food…" else "Thinking about your food…") else "Writing the estimate… (${s.chars} characters)", style = MaterialTheme.typography.bodySmall)
+                        Text(if (s.chars == 0) (if (photos.isNotEmpty()) "Looking at your food…" else "Thinking about your food…") else "Writing the estimate… (${s.chars} characters)", style = MaterialTheme.typography.bodySmall)
                         TextButton(onClick = vm::cancel) { Text("Cancel") }
                     }
                 }
@@ -167,6 +171,9 @@ fun PhotoScreen(vm: PhotoViewModel, day: LocalDate, slot: MealSlot, onClose: () 
                             onLog = { vm.log(day, chosenSlot, onClose) },
                             onSaveMeal = { saveMeal = true },
                             onAdjust = if (provider != null) { text -> vm.analyze(text, adjust = true) } else null,
+                            matches = matches,
+                            onPick = vm::pick,
+                            onSearchOnline = vm::searchOnline,
                         )
                     }
                 }
@@ -199,6 +206,12 @@ fun PhotoReviewContent(
     onSaveMeal: () -> Unit,
     /** Asks the AI to change the estimate as the text says; null hides that box. */
     onAdjust: ((String) -> Unit)? = null,
+    /** What each item may be, by [PhotoViewModel.matchKey]. */
+    matches: Map<String, ItemMatches> = emptyMap(),
+    /** Uses a food for item i, or the AI's values again (null). */
+    onPick: ((Int, FoodMatch?) -> Unit)? = null,
+    /** Looks item i up in the online food databases. */
+    onSearchOnline: ((Int) -> Unit)? = null,
 ) {
     var editing by rememberSaveable { mutableStateOf<Int?>(null) }
     var adjust by rememberSaveable { mutableStateOf("") }
@@ -219,14 +232,16 @@ fun PhotoReviewContent(
                 Text("${fmtKcal(it.nutrients.kcal)} kcal")
                 IconButton(onClick = { onItems(items.filterIndexed { j, _ -> j != i }) }) { Icon(Icons.Filled.Clear, "Remove ${it.name}") }
             }
+            if (onPick != null) MatchChips(i, it, matches[PhotoViewModel.matchKey(it)], onPick, onSearchOnline)
         }
         TextButton(onClick = { editing = -1 }) { Icon(Icons.Filled.Add, null); Text("Add item") }
         Text("Total ${fmtKcal(total.kcal)} kcal", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, modifier = Modifier.testTag("estimate_total"))
         MacroLine(total)
         NutritionAi.consistencyNote(total)?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary) }
         if (onAdjust != null) {
-            OutlinedTextField(
+            VoiceTextField(
                 adjust, { adjust = it },
+                voiceTag = "photo_adjust_mic",
                 label = { Text("Tell the AI what to change") },
                 placeholder = { Text("e.g. the rice was about 200 g, no dressing, add a glass of orange juice") },
                 minLines = 2,
@@ -256,6 +271,67 @@ fun PhotoReviewContent(
     }
 }
 
+/**
+ * What item [index] may be: the person's foods and meals, else database foods, as chips. The picked
+ * one is ticked; tapping it again goes back to the AI's estimate.
+ */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+private fun MatchChips(index: Int, item: EstimatedItem, found: ItemMatches?, onPick: (Int, FoodMatch?) -> Unit, onSearchOnline: ((Int) -> Unit)?) {
+    // The picked food stays on show (so it can be undone) even if the lookups were redone without it.
+    val options = found?.options.orEmpty().let { list ->
+        val picked = item.pick?.match
+        if (picked != null && list.none { it.key == picked.key }) listOf(picked) + list else list
+    }
+    val online = found?.online ?: OnlineSearch.NOT_YET
+    // Online is offered unless the item is one of the person's own foods by name.
+    val showOnline = onSearchOnline != null && found != null && options.none { it.exact } && online != OnlineSearch.DONE
+    val weight = item.matchGrams
+    if (options.isEmpty() && !showOnline && item.pick == null && online != OnlineSearch.DONE) return
+    Column(Modifier.padding(bottom = 6.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        item.pick?.let { pick ->
+            Text(
+                "AI estimate: ${fmtKcal(pick.ai.nutrients.kcal)} kcal" + (pick.ai.name.takeIf { n -> n != item.name }?.let { n -> " for \"$n\"" } ?: ""),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.testTag("match_ai_$index"),
+            )
+        }
+        androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            options.forEachIndexed { j, option ->
+                val selected = item.pick?.match?.key == option.key
+                val kcal = option.portion(weight).nutrients.kcal
+                androidx.compose.material3.FilterChip(
+                    selected = selected,
+                    onClick = { onPick(index, if (selected) null else option) },
+                    label = { Text("${option.sourceLabel}: ${option.name} · ${fmtKcal(kcal)} kcal", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    leadingIcon = if (selected) ({ Icon(Icons.Filled.Check, null) }) else null,
+                    modifier = Modifier.testTag("match_${index}_$j"),
+                )
+            }
+            if (showOnline) {
+                androidx.compose.material3.AssistChip(
+                    onClick = { onSearchOnline?.invoke(index) },
+                    enabled = online != OnlineSearch.SEARCHING,
+                    label = {
+                        Text(
+                            when (online) {
+                                OnlineSearch.SEARCHING -> "Searching online…"
+                                OnlineSearch.FAILED -> "Online search failed: retry"
+                                else -> "Search online"
+                            },
+                        )
+                    },
+                    modifier = Modifier.testTag("match_online_$index"),
+                )
+            }
+        }
+        if (online == OnlineSearch.DONE && found?.onlineAdded == 0) {
+            Text("Nothing new found online.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.testTag("match_none_$index"))
+        }
+    }
+}
+
 /** Edit one estimated item. Changing the weight scales the nutrients with it. */
 @Composable
 private fun EstimatedItemDialog(initial: EstimatedItem?, onDismiss: () -> Unit, onSave: (EstimatedItem) -> Unit) {
@@ -270,6 +346,8 @@ private fun EstimatedItemDialog(initial: EstimatedItem?, onDismiss: () -> Unit, 
     // digit doesn't compound. Editing a value by hand moves the anchor to what's on screen.
     var anchorGrams by rememberSaveable { mutableStateOf(baseGrams ?: 0.0) }
     var anchor by rememberSaveable { mutableStateOf(listOf(kcal, p, c, f)) }
+    // Values typed by hand: then they are the person's own, no longer a picked food's.
+    var valuesEdited by rememberSaveable { mutableStateOf(false) }
 
     fun onGrams(v: String) {
         grams = v
@@ -282,6 +360,7 @@ private fun EstimatedItemDialog(initial: EstimatedItem?, onDismiss: () -> Unit, 
     }
 
     fun reanchor() {
+        valuesEdited = true
         anchor = listOf(kcal, p, c, f)
         grams.toAmount()?.takeIf { it > 0 }?.let { anchorGrams = it }
     }
@@ -310,13 +389,21 @@ private fun EstimatedItemDialog(initial: EstimatedItem?, onDismiss: () -> Unit, 
                     val oldG = baseGrams
                     val newG = grams.toAmount()
                     val k = if (oldG != null && oldG > 0 && newG != null) newG / oldG else 1.0
+                    val edited = EstimatedItem(
+                        name = name.trim(),
+                        grams = newG,
+                        nutrients = base.scale(k).copy(kcal = kcal.toAmount() ?: 0.0, protein = p.toAmount() ?: 0.0, carbs = c.toAmount() ?: 0.0, fat = f.toAmount() ?: 0.0),
+                        confidence = initial?.confidence.orEmpty(),
+                        // The English name only fits while the name is the same.
+                        searchName = if (initial != null && name.trim() == initial.name) initial.searchName else "",
+                    )
+                    // A picked food stays picked through a new weight, not through new values, a new name or no weight.
+                    val pick = initial?.pick?.takeIf { !valuesEdited && edited.name == initial.name && (newG != null || initial.grams == null) }
                     onSave(
-                        EstimatedItem(
-                            name = name.trim(),
-                            grams = newG,
-                            nutrients = base.scale(k).copy(kcal = kcal.toAmount() ?: 0.0, protein = p.toAmount() ?: 0.0, carbs = c.toAmount() ?: 0.0, fat = f.toAmount() ?: 0.0),
-                            confidence = initial?.confidence.orEmpty(),
-                        ),
+                        if (pick == null) edited else {
+                            val portion = pick.match.portion(newG ?: initial.matchGrams)
+                            edited.copy(nutrients = portion.nutrients, grams = portion.grams ?: newG, pick = pick)
+                        },
                     )
                 },
                 modifier = Modifier.testTag("est_save"),

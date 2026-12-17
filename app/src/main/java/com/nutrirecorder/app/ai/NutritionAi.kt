@@ -13,6 +13,10 @@ data class EstimatedItem(
     val confidence: String = "",
     /** When adjusting a meal: the 1-based "id" of the current ingredient this one keeps or changes. */
     val ref: Int? = null,
+    /** A generic English name for looking it up in food databases ("oatmeal, cooked"); blank if not given. */
+    val searchName: String = "",
+    /** The saved food, meal or database food the person chose instead of the AI's values. */
+    val pick: com.nutrirecorder.app.food.FoodPick? = null,
 )
 
 data class PhotoEstimate(val items: List<EstimatedItem>, val notes: String) {
@@ -142,7 +146,7 @@ object NutritionAi {
     // ---- Photo ----
 
     val PHOTO_SYSTEM = """
-        You are a careful nutrition analyst. You estimate what food is in a photo, how much of it there is,
+        You are a careful nutrition analyst. You estimate what food is in a photo (or several photos of one meal), how much of it there is,
         and its energy and macronutrients. Base portion sizes on visual cues (plate and cutlery size, packaging,
         hands). Count cooking oil, butter, dressings and sauces that are likely present. When unsure, give your
         best single estimate rather than a range. Reply with JSON only, no prose and no code fences.
@@ -159,34 +163,43 @@ object NutritionAi {
     fun estimateSystem(photo: Boolean): String = if (photo) PHOTO_SYSTEM else DESCRIPTION_SYSTEM
 
     /**
-     * The estimate request. [hint]: the person's notes or instructions, or with no [photo], their description of
-     * what they ate. [current]: an earlier estimate to change as [hint] asks; the answer is then the complete new list.
+     * The estimate request. [hint]: the person's notes or instructions, or with no [photos], their description of
+     * what they ate. [photos]: how many photos of the meal are attached. [current]: an earlier estimate to change
+     * as [hint] asks; the answer is then the complete new list.
      */
-    fun photoPrompt(hint: String, current: List<EstimatedItem> = emptyList(), photo: Boolean = true): String = buildString {
-        val source = if (photo) "the photo" else "the description"
+    fun photoPrompt(hint: String, current: List<EstimatedItem> = emptyList(), photos: Int = 1): String = buildString {
+        val photo = photos > 0
+        val source = if (photo) "the ${photoWords(photos)}" else "the description"
+        val shown = if (photos > 1) "these $photos photos" else "this photo"
+        val trust = if (photos > 1) "the photos" else "the photo"
         if (current.isEmpty()) {
             if (photo) {
-                appendLine("Estimate every distinct food or drink in this photo.")
-                if (hint.isNotBlank()) appendLine("Notes and instructions from the person who ate it (follow them; trust them over the photo): ${hint.trim()}")
+                appendLine("Estimate every distinct food or drink in $shown.")
+                if (hint.isNotBlank()) appendLine("Notes and instructions from the person who ate it (follow them; trust them over $trust): ${hint.trim()}")
             } else {
                 appendLine("Estimate every distinct food or drink in this description of what the person ate: ${hint.trim()}")
             }
         } else {
-            appendLine("You estimated ${if (photo) "this photo" else "what the person ate"} before. Update the estimate as the person asks. Your current items:")
+            appendLine("You estimated ${if (photo) shown else "what the person ate"} before. Update the estimate as the person asks. Your current items:")
             current.forEach { appendLine(jsonLine(listOf("name" to it.name, "grams" to it.grams) + nutrientFields(it.nutrients))) }
             appendLine(
                 "Reply with the complete updated list: keep each item the request doesn't change with its exact values, " +
                     "scale an item's nutrients with its new amount, leave out items to remove and add new ones.",
             )
-            appendLine("The person's request (follow it${if (photo) "; trust it over the photo" else ""}): ${hint.trim()}")
+            appendLine("The person's request (follow it${if (photo) "; trust it over $trust" else ""}): ${hint.trim()}")
+        }
+        if (photos > 1) {
+            appendLine("The photos show the same meal (other angles, close-ups, packaging or its label); list each food once, never once per photo.")
+            appendLine("If a photo shows a nutrition facts table of a food, use its printed values.")
         }
         appendLine(
             """
             Reply with exactly this JSON shape (numbers only, no units in values):
-            {"items":[{"name":"grilled chicken breast","grams":150,"kcal":248,"protein_g":46,"carbs_g":0,"fat_g":5.4,
+            {"items":[{"name":"grilled chicken breast","en":"chicken breast, grilled","grams":150,"kcal":248,"protein_g":46,"carbs_g":0,"fat_g":5.4,
             "fiber_g":0,"sugar_g":0,"sodium_mg":110,"confidence":"high|medium|low"}],
             "notes":"one short sentence on the main assumptions"}
-            Use the language of the ${if (photo) "notes" else "description"} for food names if ${if (photo) "the notes are" else "it is"} not in English.
+            Use the language of the ${if (photo) "notes" else "description"} for food names if ${if (photo) "the notes are" else "it is"} not in English, unless the person's general instructions name a language.
+            "en" is always a short generic English name for looking the food up in a food database (USDA style: food, then how it is prepared).
             If there is no food in $source, reply {"items":[],"notes":"why"}.
             """.trimIndent(),
         )
@@ -222,6 +235,7 @@ object NutritionAi {
                 sodiumMg = o.numAny("sodium_mg", "sodium"),
             ).sanitized(),
             confidence = o.strAny("confidence").lowercase(),
+            searchName = o.strAny("en", "english_name", "search_name"),
         )
     }
 
@@ -293,7 +307,7 @@ object NutritionAi {
             {"name":"Greek yogurt, plain, 2% fat","brand":"","per":"${if (per100g) "100g" else "serving"}","serving_label":"1 pot",
             "serving_grams":170,"kcal":73,"protein_g":9.9,"carbs_g":3.9,"fat_g":2,"fiber_g":0,"sugar_g":3.6,"sodium_mg":36,${if (photo) "\"source\":\"label\"," else ""}
             "notes":"one short sentence on the source or assumptions"}
-            "per" is "100g" or "serving". "brand" stays empty unless ${if (photo) "the package or " else ""}the request names one. Use the request's language for the name.
+            "per" is "100g" or "serving". "brand" stays empty unless ${if (photo) "the package or " else ""}the request names one. Use the request's language for the name, unless the person's general instructions name a language.
             """.trimIndent(),
         )
         if (photo) appendLine("""If the photos show no food at all, reply {"error":"what they show instead"}.""")
@@ -399,7 +413,7 @@ object NutritionAi {
             {"name":"Chicken burrito bowl","servings":1,"items":[{${if (adjusting) "\"id\":1," else ""}"name":"cooked white rice","grams":180,"kcal":234,
             "protein_g":4.3,"carbs_g":51,"fat_g":0.5,"fiber_g":0.7,"sugar_g":0.1,"sodium_mg":2}],
             "notes":"one short sentence on the main assumptions"}
-            Use the description's language for names.
+            Use the description's language for names, unless the person's general instructions name a language.
             """.trimIndent(),
         )
     }

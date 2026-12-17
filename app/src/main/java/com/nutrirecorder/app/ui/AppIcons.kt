@@ -426,6 +426,37 @@ object AppIcons {
         }
     }
 
+    /** Microphone: dictate. Filled while listening. */
+    @Composable
+    fun Mic(
+        modifier: Modifier = Modifier.size(22.dp),
+        tint: Color = LocalContentColor.current,
+        strokeWidth: Dp = 1.8.dp,
+        filled: Boolean = false,
+    ) {
+        Canvas(modifier = modifier) {
+            val sw = strokeWidth.toPx()
+            val w = size.width
+            val h = size.height
+            drawRoundRect(
+                color = tint,
+                topLeft = Offset(w * 0.36f, h * 0.10f),
+                size = Size(w * 0.28f, h * 0.46f),
+                cornerRadius = CornerRadius(w * 0.14f),
+                style = if (filled) androidx.compose.ui.graphics.drawscope.Fill else Stroke(width = sw),
+            )
+            val stand = Path().apply {
+                moveTo(w * 0.22f, h * 0.44f)
+                cubicTo(w * 0.22f, h * 0.80f, w * 0.78f, h * 0.80f, w * 0.78f, h * 0.44f)
+                moveTo(w * 0.50f, h * 0.71f)
+                lineTo(w * 0.50f, h * 0.88f)
+                moveTo(w * 0.36f, h * 0.88f)
+                lineTo(w * 0.64f, h * 0.88f)
+            }
+            drawPath(stand, color = tint, style = Stroke(width = sw, cap = StrokeCap.Round, join = StrokeJoin.Round))
+        }
+    }
+
     @Composable
     fun Palette(
         modifier: Modifier = Modifier.size(20.dp),

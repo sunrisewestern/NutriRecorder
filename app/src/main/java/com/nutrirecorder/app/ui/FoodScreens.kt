@@ -1331,8 +1331,9 @@ fun AiHelpCard(
     ) {
         if (open) {
             if (source != null && photos != null) PhotoPicker(photos, source, tag = "ai", enabled = !loading, primaryTake = true)
-            OutlinedTextField(
+            VoiceTextField(
                 text, { text = it },
+                voiceTag = "ai_help_mic",
                 label = { Text("Description or instructions") },
                 placeholder = { Text(hint) },
                 minLines = 2,
@@ -1479,7 +1480,7 @@ fun FoodsViewModel.AiPhotoSet.attachments(): PhotoAttachments {
  * Tags start with [tag]: `${tag}_photos`, `${tag}_photo_<i>`, `${tag}_photo_remove_<i>`, `${tag}_take`, `${tag}_pick`.
  */
 @Composable
-private fun PhotoPicker(photos: PhotoAttachments, source: PhotoSource, tag: String, enabled: Boolean, primaryTake: Boolean = false) {
+internal fun PhotoPicker(photos: PhotoAttachments, source: PhotoSource, tag: String, enabled: Boolean, primaryTake: Boolean = false) {
     if (photos.paths.isNotEmpty()) {
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).testTag("${tag}_photos"), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             photos.paths.forEachIndexed { i, path ->

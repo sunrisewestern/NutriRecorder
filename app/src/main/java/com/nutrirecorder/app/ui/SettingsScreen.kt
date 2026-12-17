@@ -25,6 +25,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -57,11 +58,17 @@ import com.nutrirecorder.app.BuildConfig
 import com.nutrirecorder.app.NutriApp
 import com.nutrirecorder.app.ai.AiProviderEntity
 import com.nutrirecorder.app.ai.AiTask
+import com.nutrirecorder.app.ai.GeneralPrompt
 import com.nutrirecorder.app.ai.PROVIDER_PRESETS
 import com.nutrirecorder.app.ai.Protocol
 import com.nutrirecorder.app.ai.Thinking
 import com.nutrirecorder.app.ui.theme.ThemeMode
 import com.nutrirecorder.app.ui.theme.ThemePreset
+import com.nutrirecorder.app.voice.OfflineSpeech
+import com.nutrirecorder.app.voice.SpeechModels
+import com.nutrirecorder.app.voice.VoiceEngineChoice
+import com.nutrirecorder.app.voice.VoiceLanguage
+import com.nutrirecorder.app.voice.VoiceSettings
 
 @Composable
 fun SettingsScreen(vm: SettingsViewModel, onSettingsRestored: () -> Unit = {}) {
@@ -73,6 +80,9 @@ fun SettingsScreen(vm: SettingsViewModel, onSettingsRestored: () -> Unit = {}) {
     val unsynced by vm.unsynced.collectAsStateWithLifecycle()
     val usdaKey by vm.usdaKey.collectAsStateWithLifecycle()
     val providerModels by vm.providerModels.collectAsStateWithLifecycle()
+    val generalPrompt by vm.generalPrompt.collectAsStateWithLifecycle()
+    val voice by vm.voice.collectAsStateWithLifecycle()
+    val speechModel by vm.speechModel.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val app = context.applicationContext as NutriApp
     var editing by remember { mutableStateOf<ProviderForm?>(null) }
@@ -88,6 +98,8 @@ fun SettingsScreen(vm: SettingsViewModel, onSettingsRestored: () -> Unit = {}) {
             summaries = mapOf(
                 SettingsPage.PROVIDERS to if (providers.isEmpty()) "None yet" else providers.joinToString { it.name },
                 SettingsPage.MODELS to AiTask.entries.count { tasks[it].providerId != null }.let { n -> if (n == 0) "All jobs use the default provider" else "$n of ${AiTask.entries.size} jobs set" },
+                SettingsPage.GENERAL_AI to (generalPrompt.lineSequence().firstOrNull { it.isNotBlank() } ?: "None yet"),
+                SettingsPage.VOICE to "${if (voice.engine == VoiceEngineChoice.XASR && speechModel is SpeechModels.State.Installed) "X-ASR offline" else "Phone's recognizer, ${voice.language.label}"} · ${if (voice.autoCorrect) "fixes mis-heard food names" else "no fixes"}",
                 SettingsPage.HEALTH to when {
                     !hc.available -> "Not available"
                     !hc.canWrite -> "Access not granted"
@@ -184,6 +196,12 @@ fun SettingsScreen(vm: SettingsViewModel, onSettingsRestored: () -> Unit = {}) {
                     }
                 }
             }
+                }
+                SettingsPage.GENERAL_AI -> {
+            item { GeneralPromptCard(generalPrompt, vm::setGeneralPrompt) }
+                }
+                SettingsPage.VOICE -> {
+            item { VoiceSettingsCard(vm, voice) }
                 }
                 SettingsPage.HEALTH -> {
             item {
@@ -411,10 +429,281 @@ private fun ProviderEditorDialog(vm: SettingsViewModel, initial: ProviderForm, e
     }
 }
 
+/** Quick lines for the general instructions: chip label to the line it adds. */
+private val GENERAL_PROMPT_LINES = listOf(
+    "Answer in 中文" to "Answer in Simplified Chinese (简体中文), including food names, notes and explanations.",
+    "Answer in English" to "Answer in English.",
+    "Keep it short" to "Keep explanations short: two or three sentences.",
+)
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun GeneralPromptCard(saved: String, onSave: (String) -> Unit) {
+    var text by rememberSaveable(saved) { mutableStateOf(saved) }
+    SectionCard(
+        "General instructions",
+        subtitle = "Sent with every AI job, whichever provider it uses: food and meal help, photo estimates, targets and daily adjustments. " +
+            "Use it for how you want answers, such as their language. A provider's own extra instructions come after it.",
+    ) {
+        VoiceTextField(
+            text, { text = it.take(GeneralPrompt.MAX_LENGTH) },
+            voiceTag = "general_prompt_mic",
+            label = { Text("Instructions for the AI") },
+            placeholder = { Text("e.g. Answer in Simplified Chinese. Keep explanations short. I don't eat pork.") },
+            minLines = 4,
+            modifier = Modifier.fillMaxWidth().testTag("general_prompt"),
+        )
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            GENERAL_PROMPT_LINES.forEachIndexed { i, (label, line) ->
+                androidx.compose.material3.SuggestionChip(
+                    onClick = { text = (if (text.isBlank()) line else text.trimEnd() + "\n" + line).take(GeneralPrompt.MAX_LENGTH) },
+                    label = { Text(label) },
+                    modifier = Modifier.testTag("general_prompt_line_$i"),
+                )
+            }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("${text.length} / ${GeneralPrompt.MAX_LENGTH}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
+            TextButton(onClick = { text = "" }, enabled = text.isNotEmpty()) { Text("Clear") }
+            Button(onClick = { onSave(text) }, enabled = text.trim() != saved, modifier = Modifier.testTag("general_prompt_save")) { Text("Save") }
+        }
+        Text(
+            "They change how answers are worded; amounts stay in grams and kcal, which the app needs to read them.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+@Composable
+private fun VoiceSettingsCard(vm: SettingsViewModel, voice: VoiceSettings) {
+    val model by vm.speechModel.collectAsStateWithLifecycle()
+    val installed = model is SpeechModels.State.Installed
+    LaunchedEffect(Unit) { vm.refreshOfflineSpeech(); vm.refreshDictionary() }
+    SectionCard(
+        "Voice input",
+        subtitle = "Tap the microphone in any AI box to dictate in English or Chinese. The speech is turned into text on the phone; " +
+            "only the text goes to your AI, when you send it.",
+    ) {
+        Text("Speech recognizer", style = MaterialTheme.typography.titleSmall)
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            VoiceEngineChoice.entries.forEach { e ->
+                FilterChip(
+                    selected = voice.engine == e,
+                    onClick = { vm.setVoice(voice.copy(engine = e)) },
+                    label = { Text(e.label) },
+                    modifier = Modifier.testTag("voice_engine_${e.name}"),
+                )
+            }
+        }
+        SpeechModelCard(vm, model, usedNow = voice.engine == VoiceEngineChoice.XASR)
+
+        if (voice.engine == VoiceEngineChoice.PHONE || !installed) PhoneRecognizerSettings(vm, voice)
+
+        VoiceDictionarySettings(vm, voice)
+    }
+}
+
+/** The X-ASR model: what it is, and downloading, cancelling or deleting it. */
+@Composable
+private fun SpeechModelCard(vm: SettingsViewModel, model: SpeechModels.State, usedNow: Boolean) {
+    var confirmDelete by remember { mutableStateOf<Long?>(null) }
+    fun mb(bytes: Long) = if (bytes < 1_000_000) "under 1 MB" else "${bytes / 1_000_000} MB"
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text("X-ASR offline model", style = MaterialTheme.typography.bodyLarge)
+        Text(
+            "One model for English, 中文 and the two mixed in a sentence, with punctuation: no language to pick. " +
+                "Your foods and words are passed to it as hotwords. Runs on the phone, also without a connection.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        when (model) {
+            is SpeechModels.State.Missing -> {
+                val resumeAt = model.partBytes
+                Text(
+                    "Not downloaded · ${vm.speechModelSize}" + if (resumeAt > 0) " · ${mb(resumeAt)} already here" else "",
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.testTag("xasr_status"),
+                )
+                model.error?.let {
+                    Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("xasr_error"))
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = vm::downloadSpeechModel, modifier = Modifier.testTag("xasr_download")) {
+                        Text(if (resumeAt > 0) "Resume download" else "Download")
+                    }
+                    if (resumeAt > 0) TextButton(onClick = vm::deleteSpeechModel, modifier = Modifier.testTag("xasr_discard")) { Text("Discard") }
+                }
+            }
+            is SpeechModels.State.Downloading -> {
+                LinearProgressIndicator(progress = { if (model.total > 0) model.bytes.toFloat() / model.total else 0f }, modifier = Modifier.fillMaxWidth())
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "Downloading… ${model.bytes / 1_000_000} of ${model.total / 1_000_000} MB",
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.weight(1f).testTag("xasr_status"),
+                    )
+                    TextButton(onClick = vm::cancelSpeechModel, modifier = Modifier.testTag("xasr_cancel")) { Text("Cancel") }
+                }
+            }
+            SpeechModels.State.Checking, SpeechModels.State.Unpacking -> {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        if (model == SpeechModels.State.Checking) "Checking the download…" else "Unpacking…",
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.weight(1f).testTag("xasr_status"),
+                    )
+                    TextButton(onClick = vm::cancelSpeechModel, modifier = Modifier.testTag("xasr_cancel")) { Text("Cancel") }
+                }
+            }
+            is SpeechModels.State.Installed -> Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "Installed · ${mb(model.bytes)}" + if (usedNow) " · in use" else " · not in use",
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.weight(1f).testTag("xasr_status"),
+                )
+                TextButton(onClick = { confirmDelete = model.bytes }, modifier = Modifier.testTag("xasr_delete")) { Text("Delete") }
+            }
+            SpeechModels.State.Deleting -> Text("Deleting…", style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("xasr_status"))
+        }
+        if (usedNow && model !is SpeechModels.State.Installed) {
+            Text(
+                "Until it's downloaded, voice input uses the phone's recognizer.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Text(
+            "X-ASR (Apache 2.0) as converted by the k2-fsa/sherpa-onnx project, and Silero VAD (MIT), downloaded from github.com/k2-fsa/sherpa-onnx.",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+    confirmDelete?.let { bytes ->
+        AlertDialog(
+            onDismissRequest = { confirmDelete = null },
+            title = { Text("Delete the speech model?") },
+            text = { Text("This frees ${mb(bytes)}. Voice input goes back to the phone's recognizer until you download it again (${vm.speechModelSize}).") },
+            confirmButton = {
+                TextButton(onClick = { confirmDelete = null; vm.deleteSpeechModel() }, modifier = Modifier.testTag("xasr_delete_confirm")) { Text("Delete") }
+            },
+            dismissButton = { TextButton(onClick = { confirmDelete = null }) { Text("Keep") } },
+        )
+    }
+}
+
+/** Language and offline languages of the phone's own recognizer. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PhoneRecognizerSettings(vm: SettingsViewModel, voice: VoiceSettings) {
+    val offline by vm.offlineSpeech.collectAsStateWithLifecycle()
+    val download by vm.speechDownload.collectAsStateWithLifecycle()
+    val downloading by vm.downloadingSpeech.collectAsStateWithLifecycle()
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("Phone's recognizer: language", style = MaterialTheme.typography.titleSmall)
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            VoiceLanguage.entries.forEach { l ->
+                FilterChip(
+                    selected = voice.language == l,
+                    onClick = { vm.setVoice(voice.copy(language = l)) },
+                    label = { Text(l.label) },
+                    modifier = Modifier.testTag("voice_lang_${l.name}"),
+                )
+            }
+        }
+        Text(
+            when (voice.language) {
+                VoiceLanguage.AUTO -> "Starts in your phone's language and switches between English and 中文 as you speak when both are offline (Android 14+)."
+                VoiceLanguage.ENGLISH -> "Always English. English words in Chinese sentences are heard best with Auto or 中文."
+                VoiceLanguage.CHINESE -> "Always Mandarin, in your phone's script (简体 or 繁體). It still hears common English words."
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+
+        Text("Offline speech", style = MaterialTheme.typography.titleSmall)
+        when (val o = offline) {
+            OfflineSpeechUi.Checking -> Text("Checking…", style = MaterialTheme.typography.bodySmall)
+            OfflineSpeechUi.NotReported -> Text(
+                "This phone's recognizer doesn't say which languages it has offline (or Android is older than 13); voice input uses it as it is.",
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.testTag("voice_offline_unknown"),
+            )
+            is OfflineSpeechUi.Known -> o.states.forEach { (tag, state) ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("${OfflineSpeech.languageName(tag)}: ${state.label}", modifier = Modifier.weight(1f).testTag("voice_offline_$tag"))
+                    if (state == OfflineSpeech.State.AVAILABLE || state == OfflineSpeech.State.UNKNOWN) {
+                        TextButton(onClick = { vm.downloadOfflineSpeech(tag) }, enabled = !downloading, modifier = Modifier.testTag("voice_download_$tag")) { Text("Download") }
+                    }
+                }
+            }
+        }
+        download?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+    }
+}
+
+/** The words voice input should know, fixing mis-heard ones, and a box to try it. */
+@Composable
+private fun VoiceDictionarySettings(vm: SettingsViewModel, voice: VoiceSettings) {
+    val dictionarySize by vm.dictionarySize.collectAsStateWithLifecycle()
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("Dictionary", style = MaterialTheme.typography.titleSmall)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Use my foods and meals", style = MaterialTheme.typography.bodyLarge)
+                Text(
+                    dictionarySize?.let { "$it words known, your own below included" } ?: "Counting…",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.testTag("voice_dictionary_size"),
+                )
+            }
+            Switch(checked = voice.useLibrary, onCheckedChange = { vm.setVoice(voice.copy(useLibrary = it)) }, modifier = Modifier.testTag("voice_use_library"))
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Fix mis-heard words", style = MaterialTheme.typography.bodyLarge)
+                Text(
+                    "Replaces what sounds or spells like one of your words: 艳麦粥 → 燕麦粥, \"oat meal\" → oatmeal. Short words are left to the recognizer.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Switch(checked = voice.autoCorrect, onCheckedChange = { vm.setVoice(voice.copy(autoCorrect = it)) }, modifier = Modifier.testTag("voice_autocorrect"))
+        }
+        var words by remember(voice.extraWords) { mutableStateOf(voice.extraWords) }
+        OutlinedTextField(
+            words, { words = it },
+            label = { Text("My words (one per line)") },
+            placeholder = { Text("e.g. 螺蛳粉\nSkyr\nOvernight oats") },
+            minLines = 3,
+            modifier = Modifier.fillMaxWidth().testTag("voice_words"),
+        )
+        TextButton(
+            onClick = { vm.setVoice(voice.copy(extraWords = words.trim())) },
+            enabled = words.trim() != voice.extraWords.trim(),
+            modifier = Modifier.testTag("voice_words_save"),
+        ) { Text("Save words") }
+
+        Text("Try it", style = MaterialTheme.typography.titleSmall)
+        var trial by remember { mutableStateOf("") }
+        VoiceTextField(
+            trial, { trial = it },
+            voiceTag = "voice_try_mic",
+            placeholder = { Text("Tap the microphone and say what you ate") },
+            minLines = 2,
+            modifier = Modifier.fillMaxWidth().testTag("voice_try"),
+        )
+    }
+}
+
 /** The sections of Settings: a short main list, each section on its own page. */
 enum class SettingsPage(val group: String, val title: String) {
     PROVIDERS("AI", "AI providers"),
     MODELS("AI", "Model per job"),
+    GENERAL_AI("AI", "General instructions"),
+    VOICE("AI", "Voice input"),
     HEALTH("Data", "Health Connect"),
     FOOD_DB("Data", "Food databases"),
     BACKUP("Data", "Backup & restore"),
